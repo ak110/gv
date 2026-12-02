@@ -3,6 +3,10 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      expected_sha:
+        description: CIを検収したコミットの完全なSHA
+        required: true
+        type: string
       bump:
         description: バージョン番号の更新タイプ
         required: true
@@ -29,7 +33,25 @@ jobs:
     env:
       # mise等がGitHub APIを呼び出す際のレート制限（403）回避。
       GITHUB_TOKEN: ${{ github.token }}
+      RELEASE_DOWNLOAD_ROOT: ${{ github.server_url }}/${{ github.repository }}/releases/download
     steps:
+      - name: Verify requested release source
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        shell: pwsh
+        run: |
+          if ($env:EXPECTED_SHA -notmatch '\A[0-9a-fA-F]{40}\z') {
+            throw "expected_shaが空か不正です。対象のCI成功を確認し、検収した完全なコミットSHAを指定してください。"
+          }
+          if ($env:EXPECTED_SHA -ne $env:GITHUB_SHA) {
+            throw "expected_shaが起動対象と一致しません。対象が進んだ場合は、新しいコミットのCIから検収し直してください。"
+          }
+          $isMaster = $env:GITHUB_REF_TYPE -ceq "branch" -and $env:GITHUB_REF -ceq "refs/heads/master"
+          $isVersionTag = $env:GITHUB_REF_TYPE -ceq "tag" -and $env:GITHUB_REF -cmatch '\Arefs/tags/v[0-9]+\.[0-9]+\.[0-9]+\z'
+          if (-not ($isMaster -or $isVersionTag)) {
+            throw "Releaseはこのrefから起動できません。masterまたは正規のリリースタグでCIを検収してから起動してください。"
+          }
+
       - name: Verify CI passed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -71,8 +93,44 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           fetch-tags: true
+
+      - name: Verify checked-out release source
+        shell: pwsh
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) {
+            throw "チェックアウトしたHEADが起動対象のコミットと一致しません。起動のSHAとcheckoutログを照合し、原因を解消してから起動してください。"
+          }
+          if ($env:GITHUB_REF_TYPE -ceq "tag") {
+            $tagRecovery = "元のRelease runとタグの照合をやり直し、保護済みの起動で同じ対象と確認できるまで補完を保留してください。"
+            $tagCommit = git rev-parse --verify "$env:GITHUB_REF^{commit}"
+            if ($LASTEXITCODE -ne 0 -or $tagCommit -cne $head) {
+              throw "リリースタグが起動対象のコミットを指していません。$tagRecovery"
+            }
+            git merge-base --is-ancestor $head refs/remotes/origin/master
+            if ($LASTEXITCODE -ne 0) {
+              throw "リリースタグのコミットがmasterの履歴にありません。$tagRecovery"
+            }
+            # 同じ版数を持つだけのコミットを、版数を更新したリリースコミットと区別する。
+            $tag = $env:GITHUB_REF_NAME
+            $parentLine = git rev-list --parents -n 1 $head
+            if ($LASTEXITCODE -ne 0 -or ($parentLine -split ' ').Count -ne 2) {
+              throw "リリースタグのコミットに親がちょうど1つありません。$tagRecovery"
+            }
+            $paths = git diff --name-only --no-renames "$head^" $head
+            if ($LASTEXITCODE -ne 0 -or "Cargo.toml" -cnotin $paths -or "docs/public/version.json" -cnotin $paths -or
+                ($paths | Where-Object { $_ -cnotin @("Cargo.toml", "Cargo.lock", "docs/public/version.json") })) {
+              throw "リリースタグのコミットに正規のバージョン更新以外の差分があるか、更新がありません。$tagRecovery"
+            }
+            $versionLine = '+version = "' + $tag.Substring(1) + '"'
+            $manifestDiff = git diff --no-ext-diff "$head^" $head -- Cargo.toml
+            if ($LASTEXITCODE -ne 0 -or $versionLine -cnotin $manifestDiff) {
+              throw "リリースタグがコミットで更新したバージョンと一致しません。$tagRecovery"
+            }
+          }
 
       - name: Setup tools
         uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
@@ -87,8 +145,38 @@ jobs:
           SOURCE_COMMIT: ${{ github.sha }}
           VERSION_BUMP: ${{ inputs.bump }}
         run: |
+          function Assert-ReleaseMetadata($tag) {
+            $recovery = "タグのコミットとdocs/public/version.jsonを照合し、同じZIPを指すと確認できるまで補完を保留してください。"
+            $document = $null
+            try {
+              $document = [System.Text.Json.JsonDocument]::Parse((Get-Content -Raw docs/public/version.json))
+              $tagName = $document.RootElement.GetProperty("tag_name").GetString()
+              $downloadUrl = $document.RootElement.GetProperty("download_url").GetString()
+            } catch {
+              throw "配布メタデータを読み取れません。tag_nameとdownload_urlをJSONの文字列として指定してください。$recovery"
+            } finally {
+              if ($null -ne $document) {
+                $document.Dispose()
+              }
+            }
+            $url = "$env:RELEASE_DOWNLOAD_ROOT/$tag/gv-$tag.zip"
+            if ($tagName -cne $tag -or $downloadUrl -cne $url) {
+              throw "配布メタデータのタグ名またはZIPのURLがリリース対象と一致しません。$recovery"
+            }
+          }
+
+          if ($env:GITHUB_REF_TYPE -ceq "tag") {
+            Assert-ReleaseMetadata $env:GITHUB_REF_NAME
+          }
           uv run --no-project scripts/release.py prepare --source-commit $env:SOURCE_COMMIT --bump $env:VERSION_BUMP --output-file $env:GITHUB_OUTPUT
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:GITHUB_REF_TYPE -ceq "branch") {
+            # 元runの再実行では、prepareが既存タグのコミットを選んだ後に照合する。
+            $outputs = Get-Content -Raw $env:GITHUB_OUTPUT | ConvertFrom-StringData
+            if ($outputs.rerun -ceq "true") {
+              Assert-ReleaseMetadata $outputs.tag
+            }
+          }
 
       - name: Configure git identity
         if: steps.release.outputs.rerun != 'true'
@@ -125,19 +213,23 @@ jobs:
           $version = "${{ steps.release.outputs.version }}"
           $json = @{
             tag_name = "v$version"
-            download_url = "https://github.com/${{ github.repository }}/releases/download/v$version/gv-v$version.zip"
+            download_url = "$env:RELEASE_DOWNLOAD_ROOT/v$version/gv-v$version.zip"
           } | ConvertTo-Json
           Set-Content -Path "docs/public/version.json" -Value $json
 
       - name: Commit, tag and push
         if: steps.release.outputs.rerun != 'true'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           git add Cargo.toml Cargo.lock docs/public/version.json
-          git commit -m "release: v${{ steps.release.outputs.version }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git tag "${{ steps.release.outputs.tag }}"
+          git commit -m "release: $env:RELEASE_TAG"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git push --atomic origin HEAD --tags
+          git tag "$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push --atomic origin HEAD:refs/heads/master "refs/tags/$env:RELEASE_TAG"
 
       - name: Generate release notes
         shell: pwsh
