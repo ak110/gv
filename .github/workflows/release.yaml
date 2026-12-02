@@ -52,7 +52,7 @@ jobs:
                   "同じタグのCIログを確認し、一時的な原因ならCIを再実行する。" +
                   "CIが成功した後、このRelease workflowを再実行する。" +
                   "タグのcommit自体の修正が必要なら、同じタグのZIPは補完できない。" +
-                  "修正後のcommitでCIを成功させ、新しい版をリリースする。")
+                  "修正後のcommitでCIを成功させ、新しいバージョンをリリースする。")
                 exit 1
               }
               Write-Error ("このcommitのCIが成功していない (status: $conclusion)。" +

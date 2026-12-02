@@ -894,7 +894,7 @@ zoom_in = "Ctrl+Num +, Ctrl+WheelDown"
     #[test]
     fn default_toml_parses_and_resolves() {
         let config = KeyConfig::parse_toml(DEFAULT_KEYS_TOML)
-            .expect("配布版ぐらびゅ.keys.default.tomlのパースに失敗");
+            .expect("配布ファイルぐらびゅ.keys.default.tomlのパースに失敗");
 
         assert_eq!(
             config.lookup(InputChord::Key {

@@ -24,7 +24,7 @@ jobs:
           show-openssf-scorecard: false
 
       - name: 依存グラフのスナップショット警告を検査
-        # 固定版は判定に使った全ページの警告を comment-content の見出しへ出す。
+        # 固定したバージョンは判定に使った全ページの警告を comment-content の見出しへ出す。
         # 比較を再照会すると、判定に使った応答の警告が消えている場合がある。
         if: >-
           ${{ steps.review.outputs.comment-content == '' ||

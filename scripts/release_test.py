@@ -106,7 +106,7 @@ def _check_prepare_resume(repository: pathlib.Path) -> None:
         timeout=30,
     )
     _git(repository, "add", "Cargo.toml", "Cargo.lock")
-    _git(repository, "commit", "-m", "リリースの版数")
+    _git(repository, "commit", "-m", "リリースのバージョン番号")
     released = _git(repository, "rev-parse", "HEAD")
     _git(repository, "tag", first["tag"])
     _git(repository, "checkout", "--detach", source)

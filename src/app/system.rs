@@ -31,7 +31,7 @@ impl AppWindow {
                         "更新の確認に失敗しました",
                         "ネットワーク接続を確認して「アップデートを確認...」を再実行してください。\
                          繰り返し失敗する場合は、ホームページ（https://github.com/ak110/gv）の\
-                         Releasesから最新版を入手してください",
+                         Releasesから最新バージョンを入手してください",
                         Some(&format!("{e:#}")),
                     ),
                     Ok(info) if !info.is_newer => unsafe {

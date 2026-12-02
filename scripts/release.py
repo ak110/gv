@@ -49,7 +49,7 @@ def _bumped_version(version: str, bump: str) -> str:
         case "MAJOR":
             major, minor, patch = major + 1, 0, 0
         case _:
-            raise ValueError(f"不明な版数更新種別: {bump}")
+            raise ValueError(f"不明なバージョン番号更新種別: {bump}")
     return f"{major}.{minor}.{patch}"
 
 
@@ -78,7 +78,7 @@ def prepare(source_commit: str, bump: str) -> dict[str, str]:
     if release_commit:
         if _version(release_commit) != next_version:
             raise ValueError(
-                f"既存タグ{tag}とCargo.tomlの版数が異なる。タグを確認してください"
+                f"既存タグ{tag}とCargo.tomlのバージョン番号が異なる。タグを確認してください"
             )
         if _dependencies(_run("git", "show", f"{source}:Cargo.lock")) != _dependencies(
             _run("git", "show", f"{release_commit}:Cargo.lock")
@@ -123,7 +123,7 @@ def _update_version(source: str, next_version: str) -> None:
     )
     if count != 1:
         raise ValueError(
-            "Cargo.tomlのpackage版数を一意に取得できない。manifestを確認してください"
+            "Cargo.tomlのpackageバージョン番号を一意に取得できない。manifestを確認してください"
         )
     manifest.write_text(content, encoding="utf-8")
     _run("cargo", "update", "--workspace")
@@ -172,7 +172,7 @@ GitHub CLIを `gh auth login` または `GH_TOKEN` で認証し、ダウンロ�
 {verify_command}
 ```
 
-次に、リリースタグのcommitとその第1親（版数更新前のcommit）のSHAを取得する。出力はこの順に並ぶ。
+次に、リリースタグのcommitとその第1親（バージョン番号更新前のcommit）のSHAを取得する。出力はこの順に並ぶ。
 
 ```text
 gh api repos/{repository}/commits/tags/{tag} --jq ".sha, .parents[0].sha"
@@ -180,7 +180,7 @@ gh api repos/{repository}/commits/tags/{tag} --jq ".sha, .parents[0].sha"
 
 最初の検証コマンドの末尾に `--source-digest <SHA>` を追加し、タグのSHAに置き換えて実行する。
 一致しない場合は第1親のSHAで試す。どちらかで検証が成功すれば、ZIPの署名元とソースcommitの両方を確認できたことになる。
-どちらでも成功しない場合は、版数・ZIP・認証を確認し、検証が成功するまで展開しない。
+どちらでも成功しない場合は、バージョン番号・ZIP・認証を確認し、検証が成功するまで展開しない。
 [証明の一覧](https://github.com/{repository}/attestations)でも確認できる。"""
 
 

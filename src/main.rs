@@ -109,7 +109,7 @@ fn main() {
 
 /// 起動の失敗を理由と次の操作とともにダイアログで示し、非0で終了する
 ///
-/// release版はウィンドウサブシステムで標準エラーの出力先が無いため、ダイアログで伝える。
+/// リリースビルドではウィンドウサブシステムで標準エラーを表示できないため、ダイアログで伝える。 (pyfltr: allow-comment)
 fn exit_with_startup_error(summary: &str, detail: &str) -> ! {
     util::show_error_box(
         windows::Win32::Foundation::HWND::default(),

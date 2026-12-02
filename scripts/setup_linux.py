@@ -103,7 +103,7 @@ def _parse_xwin_env(
         print(
             'cargo xwin envの出力から`export 名前="値";`形式の環境変数を読み取れない。\n'
             f"`cargo xwin env --target {_TARGET}`を単独で実行して出力形式を確認する。"
-            "cargo-xwinの版で形式が変わった場合は、`scripts/setup_linux.py`の読み取りを出力形式へ合わせてから"
+            "cargo-xwinのバージョンによって出力形式が異なる場合は、`scripts/setup_linux.py`の読み取りを出力形式へ合わせてから"
             "`mise run setup-linux`を再実行する。",
             file=sys.stderr,
         )

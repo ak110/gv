@@ -4,15 +4,15 @@ allowBuilds:
 minimumReleaseAge: 1440
 onlyBuiltDependencies:
   - esbuild
-# VitePress 1.6.4 が vite ^5.4.14 を要求するが、vite 5 系は GHSA-4w7w-66w2-5vf9（CVE-2026-39365）の patched 版が無く、
+# VitePress 1.6.4 が vite ^5.4.14 を要求するが、vite 5 系は GHSA-4w7w-66w2-5vf9（CVE-2026-39365）の 修正済みバージョンが無く、
 # esbuild も 0.24.2 以下で GHSA-67mh-4wv8-2f99 が残るため、両者を patched 系列に強制 override する。
 # VitePress が vite 6 以上を直接要求するようになったら撤去できる。
 # prh 5.4.4 が js-yaml ^3.9.1 を要求するのに対し textlint-rule-prh は prh ^5.4.4 のまま更新されず、
 # Dependabot は GHSA-h67p-54hq-rp68（CVE-2026-53550）に対し js-yaml 4.2.0 以上を要求してくる。
 # textlint-rule-prh が prh 6 系へ更新されるまでの間、prh 自体を 6 系へ強制 override し、
-# 併せて js-yaml を patched 版 4.2.0 以上へ引き上げる（GHSA の脆弱範囲は 4.0.0〜4.1.1 と 3.x 未満）。
-# micromark-extension-math 3.1.0 の要求範囲 katex ^0.16.0 では GHSA-238p-pmpm-9mq7 の修正版 0.18.2 へ到達しないため、
-# 同パッケージ経由の katex だけを修正版へ override する。micromark-extension-math が修正版を要求するようになったら撤去できる。
+# 併せて js-yaml を 修正済みバージョン 4.2.0 以上へ引き上げる（GHSA の脆弱範囲は 4.0.0〜4.1.1 と 3.x 未満）。
+# micromark-extension-math 3.1.0 の要求範囲 katex ^0.16.0 では GHSA-238p-pmpm-9mq7 の修正済みバージョン 0.18.2 へ到達しないため、
+# 同パッケージ経由の katex だけを修正済みバージョンへ override する。micromark-extension-math が修正済みバージョンを要求するようになったら撤去できる。
 overrides:
   vite: ^6.4.2
   esbuild: ^0.25.0
@@ -22,18 +22,18 @@ overrides:
   "rc-config-loader@4.2.0>js-yaml": ^5.5.0
   "micromark-extension-math@3.1.0>katex": 0.18.2
   # markdownlint の固定依存による GHSA-gg6h-894w-4m9c を解消する。
-  # markdownlint が修正版の re2js を要求するようになったら撤去する。
+  # markdownlint が修正済みバージョンの re2js を要求するようになったら撤去する。
   "markdownlint@0.42.0>re2js": ~2.8.8
-  # textlint の glob 13 系を GHSA-3g3m-2fjr-6pw4 の修正版へ更新し、minimatch 11 系も取り込む。
-  # textlint が修正版の glob を要求するようになったら撤去する。
+  # textlint の glob 13 系を GHSA-3g3m-2fjr-6pw4 の修正済みバージョンへ更新し、minimatch 11 系も取り込む。
+  # textlint が修正済みバージョンの glob を要求するようになったら撤去する。
   "textlint@16.1.3>glob": ^14.0.2
-# markdownlint-cli2 が micromatch 経由で使う braces 3.0.3 は、GHSA-vfj7-8cjw-p6xm の修正版が公開されていない。
+# markdownlint-cli2 が micromatch 経由で使う braces 3.0.3 は、GHSA-vfj7-8cjw-p6xm の修正済みバージョンが公開されていない。
 # 勧告の機構である木・入れ子配列の再帰処理を反復処理へ置き換えるパッチを適用する。
 patchedDependencies:
   braces@3.0.3: patches/braces@3.0.3.patch
-# pnpm audit は版（3.0.3）だけで GHSA-vfj7-8cjw-p6xm を検出し続けるため、
+# pnpm audit はバージョン番号（3.0.3）だけで GHSA-vfj7-8cjw-p6xm を検出し続けるため、
 # 上記 patchedDependencies のパッチで勧告の機構を除いた braces 3.0.3 に限り、この勧告 1 件を監査の判定から外す。
-# パッチを外すか、braces が修正版へ更新されたら撤去する。
+# パッチを外すか、braces が修正済みバージョンへ更新されたら撤去する。
 auditConfig:
   ignoreGhsas:
     - GHSA-vfj7-8cjw-p6xm

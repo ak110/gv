@@ -92,9 +92,9 @@ RUSTFLAGS='--cfg gv_no_rar' mise exec -- deslop-please --target x86_64-pc-window
 ## サプライチェーン攻撃対策
 
 lockfileの尊重、公開待機、ピン留め、脆弱性監査の4点を基本方針とする。
-Rustは`Cargo.lock`、ドキュメント用のpnpm依存は`pnpm-lock.yaml`、miseが導入する開発ツールは`mise.lock`を版管理する。
+Rustは`Cargo.lock`、ドキュメント用のpnpm依存は`pnpm-lock.yaml`、miseが導入する開発ツールは`mise.lock`をバージョン管理する。
 依存の更新は`mise run update`で行い、`mise.lock`も同じタスクの`mise lock --bump`で更新する。
-公開待機は公開から一定期間たった版だけを取り込む待機であり、`pnpm-workspace.yaml`の`minimumReleaseAge`、`pyproject.toml`の`exclude-newer`、`.github/dependabot.yaml`の`cooldown`で設定する。
+公開待機は公開から一定期間たったバージョンだけを取り込む待機であり、`pnpm-workspace.yaml`の`minimumReleaseAge`、`pyproject.toml`の`exclude-newer`、`.github/dependabot.yaml`の`cooldown`で設定する。
 
 `cargo-deny`（`deny.toml`設定）でライセンスチェックと脆弱性アドバイザリチェックを実施する。
 `mise run test`に組み込まれているため、コミット前に自動実行される。
@@ -196,7 +196,7 @@ gh workflow run ci.yaml --ref v1.2.3
 ```
 
 そのタグのCIが失敗している場合は、ログを確認し、一時的な原因なら同じタグのCIを再実行する。
-タグのcommit自体の修正が必要なら同じタグのZIPは補完できない。修正後のcommitでCIを成功させ、新しい版をリリースする。
+タグのcommit自体の修正が必要なら同じタグのZIPは補完できない。修正後のcommitでCIを成功させ、新しいバージョンをリリースする。
 
 そのタグのCIが成功したことを[Actions](https://github.com/ak110/gv/actions)で確認してから、タグのcommitでReleaseを起動する。
 
@@ -204,6 +204,6 @@ gh workflow run ci.yaml --ref v1.2.3
 gh workflow run release.yaml --ref v1.2.3 -f bump=PATCH
 ```
 
-既存タグからの起動では`bump`による版数の変更は行わない。
+既存タグからの起動では`bump`によるバージョン番号の変更は行わない。
 
 結果の確認: <https://github.com/ak110/gv/actions>

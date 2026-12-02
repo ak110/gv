@@ -1,7 +1,7 @@
 name: CI
 
 on:
-  # ReleaseがGITHUB_TOKENでpushした版数更新commitにはpush CIが起動しない。
+  # ReleaseがGITHUB_TOKENでpushしたバージョン番号を更新したcommitにはpush CIが起動しない。
   # タグからReleaseを再開する前に、同じタグでCIを実行できるようにする。
   workflow_dispatch:
   push:
