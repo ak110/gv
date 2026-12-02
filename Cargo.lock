@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "gv"
-version = "1.6.14"
+version = "1.6.15"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
