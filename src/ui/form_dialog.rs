@@ -6,7 +6,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
-use super::dialog::{ID_EDIT_BASE, client_size, create_control, select_edit, show_dialog};
+use super::dialog::{
+    CANCEL_LABEL, ID_EDIT_BASE, client_size, create_control, select_edit, show_dialog,
+};
 use crate::util::to_wide;
 
 const ID_ERROR: i32 = 0x700;
@@ -155,7 +157,7 @@ fn create_form(hwnd: HWND, fields: &[FieldDef], confirm_label: &str) -> Result<(
     create_control(
         hwnd,
         "BUTTON",
-        "キャンセル",
+        CANCEL_LABEL,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
         WINDOW_EX_STYLE::default(),
         2,
@@ -172,15 +174,12 @@ fn confirm_form(hwnd: HWND, fields: &[FieldDef]) -> Option<Vec<String>> {
             read_edit_text(edit)
         })
         .collect();
-    if let Some((index, field)) = fields
+    if let Some(index) = fields
         .iter()
         .enumerate()
-        .find(|(i, field)| !field.rule.accepts(&values[*i]))
+        .position(|(i, field)| !field.rule.accepts(&values[i]))
     {
-        let message = to_wide(&format!(
-            "{}に従って入力し直してください。",
-            field.display_label()
-        ));
+        let message = to_wide("括弧内の範囲で入力し直してください。");
         unsafe {
             if let Ok(error) = GetDlgItem(Some(hwnd), ID_ERROR) {
                 let _ = SetWindowTextW(error, PCWSTR(message.as_ptr()));

@@ -11,30 +11,29 @@ fn ensure_dir(dir: PathBuf) -> Result<PathBuf> {
     Ok(dir)
 }
 
+// 本文の自動の折り返しは括弧の途中でも改行するため、長い本文は語の切れ目に`\n`を入れ、文言を変えたら実描画で確かめる。 (pyfltr: allow-comment)
+const SHELL_REGISTER_MESSAGE: &str =
+    "ファイル関連付け・コンテキストメニュー・\n「送る」を登録しますか？";
+const SHELL_UNREGISTER_MESSAGE: &str =
+    "ファイル関連付け・コンテキストメニュー・\n「送る」を解除しますか？";
+
 fn confirm(
     hwnd: windows::Win32::Foundation::HWND,
     title: &str,
     message: &str,
     confirm_label: &str,
-    cancel_label: &str,
 ) -> bool {
-    crate::ui::confirm_dialog::show_confirm_dialog(
-        hwnd,
-        title,
-        message,
-        confirm_label,
-        cancel_label,
-    )
-    .unwrap_or_else(|e| {
-        crate::util::show_error_box(
-            hwnd,
-            title,
-            "確認ダイアログの表示に失敗しました",
-            next_action::DIALOG_RETRY,
-            Some(&format!("{e:#}")),
-        );
-        false
-    })
+    crate::ui::confirm_dialog::show_confirm_dialog(hwnd, title, message, confirm_label)
+        .unwrap_or_else(|e| {
+            crate::util::show_error_box(
+                hwnd,
+                title,
+                "確認ダイアログの表示に失敗しました",
+                next_action::DIALOG_RETRY,
+                Some(&format!("{e:#}")),
+            );
+            false
+        })
 }
 
 impl AppWindow {
@@ -77,7 +76,6 @@ impl AppWindow {
                                 info.latest_version, info.current_version
                             ),
                             "更新する",
-                            "更新しない",
                         );
 
                         if confirmed {
@@ -120,13 +118,7 @@ impl AppWindow {
         let hwnd = self.hwnd;
         self.defer_modal(
             move || {
-                if !confirm(
-                    hwnd,
-                    "シェル統合",
-                    "ファイル関連付け・コンテキストメニュー・「送る」を登録しますか？",
-                    "登録する",
-                    "登録しない",
-                ) {
+                if !confirm(hwnd, "シェル統合", SHELL_REGISTER_MESSAGE, "登録する") {
                     return;
                 }
 
@@ -157,13 +149,7 @@ impl AppWindow {
         let hwnd = self.hwnd;
         self.defer_modal(
             move || {
-                if !confirm(
-                    hwnd,
-                    "シェル統合",
-                    "ファイル関連付け・コンテキストメニュー・「送る」を解除しますか？",
-                    "解除する",
-                    "解除しない",
-                ) {
+                if !confirm(hwnd, "シェル統合", SHELL_UNREGISTER_MESSAGE, "解除する") {
                     return;
                 }
 
@@ -247,5 +233,25 @@ impl AppWindow {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_confirm_messages_break_lines_outside_brackets() {
+        for message in [SHELL_REGISTER_MESSAGE, SHELL_UNREGISTER_MESSAGE] {
+            let lines: Vec<_> = message.split('\n').collect();
+            assert!(lines.len() >= 2, "{message}");
+            for line in lines {
+                assert_eq!(
+                    line.matches('「').count(),
+                    line.matches('」').count(),
+                    "{line}"
+                );
+            }
+        }
     }
 }

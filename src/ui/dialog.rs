@@ -13,6 +13,7 @@ use crate::util::to_wide;
 
 const CLASS_NAME: &str = "gv_form_dialog";
 pub(crate) const ID_EDIT_BASE: i32 = 0x600;
+pub(crate) const CANCEL_LABEL: &str = "キャンセル";
 const EM_SETSEL: u32 = 0x00B1;
 static REGISTERED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 

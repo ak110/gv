@@ -5,7 +5,7 @@ use anyhow::Result;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::dialog::{client_size, create_control, show_dialog};
+use super::dialog::{CANCEL_LABEL, client_size, create_control, show_dialog};
 
 const MARGIN: i32 = 12;
 const MESSAGE_HEIGHT: i32 = 60;
@@ -18,7 +18,6 @@ pub fn show_confirm_dialog(
     title: &str,
     message: &str,
     confirm_label: &str,
-    cancel_label: &str,
 ) -> Result<bool> {
     let height = MARGIN * 3
         + MESSAGE_HEIGHT
@@ -29,7 +28,7 @@ pub fn show_confirm_dialog(
         parent,
         title,
         (400, height),
-        |hwnd| create_content(hwnd, message, confirm_label, cancel_label),
+        |hwnd| create_content(hwnd, message, confirm_label),
         {
             let confirmed = Rc::clone(&confirmed);
             move |_| {
@@ -41,12 +40,7 @@ pub fn show_confirm_dialog(
     Ok(confirmed.get())
 }
 
-fn create_content(
-    hwnd: HWND,
-    message: &str,
-    confirm_label: &str,
-    cancel_label: &str,
-) -> Result<()> {
+fn create_content(hwnd: HWND, message: &str, confirm_label: &str) -> Result<()> {
     let (width, _) = client_size(hwnd)?;
     create_control(
         hwnd,
@@ -71,7 +65,7 @@ fn create_content(
     create_control(
         hwnd,
         "BUTTON",
-        cancel_label,
+        CANCEL_LABEL,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
         WINDOW_EX_STYLE::default(),
         2,
@@ -100,7 +94,6 @@ mod tests {
                 "シェル統合",
                 "ファイル関連付け・コンテキストメニュー・「送る」を登録しますか？",
                 "登録する",
-                "登録しない",
             )
         })
         .unwrap()
@@ -110,7 +103,7 @@ mod tests {
     fn buttons_show_result_names_and_confirm_returns_true() {
         assert!(show(|hwnd| {
             assert_button_text(hwnd, 1, "登録する");
-            assert_button_text(hwnd, 2, "登録しない");
+            assert_button_text(hwnd, 2, "キャンセル");
             confirm_test_dialog(hwnd);
         }));
     }

@@ -25,6 +25,30 @@ const siteUrl = 'https://ak110.github.io/gv/'
 const pageUrl = (relativePath: string): string =>
   siteUrl + relativePath.replace(/(^|\/)index\.md$/, '$1').replace(/\.md$/, '.html')
 
+const pageDescriptions = new Map<string, unknown>()
+
+const checkPageDescriptions = (): void => {
+  const missing: string[] = []
+  const pagesByDescription = new Map<string, string[]>()
+  for (const [page, description] of pageDescriptions) {
+    if (typeof description !== 'string' || description.trim() === '') {
+      missing.push(page)
+      continue
+    }
+    pagesByDescription.set(description, [...(pagesByDescription.get(description) ?? []), page])
+  }
+  const duplicated = [...pagesByDescription.values()].filter((pages) => pages.length > 1)
+  if (missing.length > 0 || duplicated.length > 0) {
+    throw new Error(
+      [
+        'ページのfrontmatterのdescriptionを、各ページの内容に合う他のページと異なる文にしてください。',
+        ...missing.map((page) => `descriptionが無いページ: ${page}`),
+        ...duplicated.map((pages) => `descriptionが同じページ: ${pages.join(', ')}`),
+      ].join('\n'),
+    )
+  }
+}
+
 export default defineConfig({
   lang: 'ja',
   title: 'ぐらびゅ',
@@ -33,6 +57,12 @@ export default defineConfig({
 
   // favicon.icoはresources/icon1.icoの複製、og-image.pngはそれを最近傍補間で512×512へ拡大し白地へ合成したもの。 (pyfltr: allow-comment)
   head: [['link', { rel: 'icon', href: '/gv/favicon.ico' }]],
+
+  transformPageData: (pageData) => {
+    pageDescriptions.set(pageData.relativePath, pageData.frontmatter.description)
+  },
+
+  buildEnd: checkPageDescriptions,
 
   transformHead: ({ pageData, title, description }) => [
     ['meta', { property: 'og:type', content: 'website' }],

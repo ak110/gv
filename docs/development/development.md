@@ -1,3 +1,7 @@
+---
+description: ぐらびゅの開発環境の構築、開発コマンド、サプライチェーン攻撃対策、文書サイトの運用、表示時間の測定、リリース手順。
+---
+
 # 開発ガイド
 
 ## 開発環境の構築手順
@@ -121,6 +125,7 @@ GitHub Actionsのワークフローは`pinact`でハッシュピン留めして�
 ドキュメントはGitHub Pagesでホストする（URL: <https://ak110.github.io/gv/>）。
 
 - ローカルプレビュー: `mise run docs`
+- ページを足す時は、frontmatterの`description`にそのページの内容を表す文を書く。`description`が無いページと、他のページと同じ`description`のページがあると、`pnpm run docs:build`が失敗する
 - 自動デプロイ: masterブランチへのpush時に`Docs`ワークフローが自動実行される（`docs/`以下または`package.json`の変更時のみ）
   - ビルドしたサイトのリンク（トップページのfrontmatterとナビゲーションのリンク、見出しへのリンク、外部URLを含む）の到達先をlycheeで確かめ、全て到達できた場合だけ公開する
   - 外部URLの一時的な障害（429・5xx・タイムアウト）は到達できない扱いにしない

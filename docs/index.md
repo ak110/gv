@@ -1,4 +1,5 @@
 ---
+description: ぐらびゅ（gv）は、前後の画像の先読みで素早く切り替え、画像・PDF・アーカイブを開けるWindows用の画像ビューアー。
 layout: home
 hero:
   name: ぐらびゅ
