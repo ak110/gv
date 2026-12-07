@@ -74,6 +74,7 @@ pub fn show_form_dialog(
     parent: HWND,
     title: &str,
     fields: &[FieldDef],
+    confirm_label: &str,
 ) -> Result<Option<Vec<String>>> {
     if fields.is_empty() {
         return Ok(None);
@@ -87,7 +88,7 @@ pub fn show_form_dialog(
         parent,
         title,
         (360, height),
-        |hwnd| create_form(hwnd, fields),
+        |hwnd| create_form(hwnd, fields, confirm_label),
         {
             let values = Rc::clone(&values);
             let fields = fields.to_vec();
@@ -103,7 +104,7 @@ pub fn show_form_dialog(
     Ok(values.take())
 }
 
-fn create_form(hwnd: HWND, fields: &[FieldDef]) -> Result<()> {
+fn create_form(hwnd: HWND, fields: &[FieldDef], confirm_label: &str) -> Result<()> {
     let (width, _) = client_size(hwnd)?;
     for (i, field) in fields.iter().enumerate() {
         let y = MARGIN + i as i32 * FIELD_HEIGHT;
@@ -145,7 +146,7 @@ fn create_form(hwnd: HWND, fields: &[FieldDef]) -> Result<()> {
     create_control(
         hwnd,
         "BUTTON",
-        "OK",
+        confirm_label,
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
         WINDOW_EX_STYLE::default(),
         1,

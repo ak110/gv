@@ -1,3 +1,4 @@
+pub mod confirm_dialog;
 pub mod cursor_hider;
 pub mod dialog;
 pub mod file_dialog;

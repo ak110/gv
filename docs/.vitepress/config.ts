@@ -19,11 +19,30 @@ const slugify = (str: string): string =>
     .toLowerCase()
     .normalize('NFC')
 
+const siteUrl = 'https://ak110.github.io/gv/'
+
+// cleanUrlsを使わないため、index.md以外は拡張子を.htmlに置き換えたパスで公開される。 (pyfltr: allow-comment)
+const pageUrl = (relativePath: string): string =>
+  siteUrl + relativePath.replace(/(^|\/)index\.md$/, '$1').replace(/\.md$/, '.html')
+
 export default defineConfig({
   lang: 'ja',
   title: 'ぐらびゅ',
   description: 'Windows用画像ビューアー',
   base: '/gv/',
+
+  // favicon.icoはresources/icon1.icoの複製、og-image.pngはそれを最近傍補間で512×512へ拡大し白地へ合成したもの。 (pyfltr: allow-comment)
+  head: [['link', { rel: 'icon', href: '/gv/favicon.ico' }]],
+
+  transformHead: ({ pageData, title, description }) => [
+    ['meta', { property: 'og:type', content: 'website' }],
+    ['meta', { property: 'og:site_name', content: 'ぐらびゅ' }],
+    ['meta', { property: 'og:locale', content: 'ja_JP' }],
+    ['meta', { property: 'og:title', content: title }],
+    ['meta', { property: 'og:description', content: description }],
+    ['meta', { property: 'og:url', content: pageUrl(pageData.relativePath) }],
+    ['meta', { property: 'og:image', content: `${siteUrl}og-image.png` }],
+  ],
 
   markdown: {
     anchor: { slugify },

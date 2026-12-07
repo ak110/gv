@@ -88,6 +88,8 @@ pub(super) fn show_dialog(
         let _ = UpdateWindow(hwnd);
         if let Ok(edit) = GetDlgItem(Some(hwnd), ID_EDIT_BASE) {
             select_edit(edit);
+        } else if let Ok(button) = GetDlgItem(Some(hwnd), 1) {
+            let _ = SetFocus(Some(button));
         }
     }
     #[cfg(test)]
@@ -292,6 +294,33 @@ pub(crate) fn cancel_test_dialog(hwnd: HWND) {
     unsafe {
         SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(2)), Some(LPARAM(0)));
     }
+}
+
+#[cfg(test)]
+pub(crate) fn confirm_test_dialog(hwnd: HWND) {
+    unsafe {
+        SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(1)), Some(LPARAM(0)));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn close_test_dialog(hwnd: HWND) {
+    unsafe {
+        SendMessageW(hwnd, WM_CLOSE, None, None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_button_text(hwnd: HWND, id: i32, expected: &str) {
+    let mut text = [0u16; 64];
+    let len = unsafe {
+        let button = GetDlgItem(Some(hwnd), id).expect("button control");
+        GetWindowTextW(button, &mut text)
+    };
+    assert_eq!(
+        String::from_utf16_lossy(&text[..len.max(0) as usize]),
+        expected
+    );
 }
 
 #[cfg(test)]

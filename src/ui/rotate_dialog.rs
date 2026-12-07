@@ -10,7 +10,7 @@ pub fn show_rotate_dialog(parent: HWND) -> Result<Option<f64>> {
             max: None,
         },
     }];
-    show_form_dialog(parent, "角度指定回転", &fields)?
+    show_form_dialog(parent, "角度指定回転", &fields, "回転")?
         .map(|values| {
             values[0]
                 .parse::<f64>()

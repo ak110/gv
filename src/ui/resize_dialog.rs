@@ -17,7 +17,7 @@ pub fn show_resize_dialog(
             },
         })
         .collect();
-    show_form_dialog(parent, "解像度の変更", &fields)?
+    show_form_dialog(parent, "解像度の変更", &fields, "変更")?
         .map(|values| {
             Ok((
                 values[0]

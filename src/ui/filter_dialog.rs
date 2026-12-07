@@ -6,5 +6,5 @@ pub fn show_filter_dialog(
     title: &str,
     fields: &[FieldDef],
 ) -> Result<Option<Vec<String>>> {
-    super::form_dialog::show_form_dialog(parent, title, fields)
+    super::form_dialog::show_form_dialog(parent, title, fields, "適用")
 }

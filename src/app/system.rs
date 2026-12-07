@@ -11,6 +11,32 @@ fn ensure_dir(dir: PathBuf) -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn confirm(
+    hwnd: windows::Win32::Foundation::HWND,
+    title: &str,
+    message: &str,
+    confirm_label: &str,
+    cancel_label: &str,
+) -> bool {
+    crate::ui::confirm_dialog::show_confirm_dialog(
+        hwnd,
+        title,
+        message,
+        confirm_label,
+        cancel_label,
+    )
+    .unwrap_or_else(|e| {
+        crate::util::show_error_box(
+            hwnd,
+            title,
+            "確認ダイアログの表示に失敗しました",
+            next_action::DIALOG_RETRY,
+            Some(&format!("{e:#}")),
+        );
+        false
+    })
+}
+
 impl AppWindow {
     pub(crate) fn check_for_update(&mut self) {
         let hwnd = self.hwnd;
@@ -43,19 +69,18 @@ impl AppWindow {
                         );
                     },
                     Ok(info) => {
-                        let answer = unsafe {
-                            crate::util::show_message_box(
-                                hwnd,
-                                "アップデート確認",
-                                &format!(
-                                    "v{} が利用可能です (現在: v{})。\n更新しますか？",
-                                    info.latest_version, info.current_version
-                                ),
-                                MB_YESNO | MB_ICONQUESTION,
-                            )
-                        };
+                        let confirmed = confirm(
+                            hwnd,
+                            "アップデート確認",
+                            &format!(
+                                "v{} が利用可能です (現在: v{})。\n更新しますか？",
+                                info.latest_version, info.current_version
+                            ),
+                            "更新する",
+                            "更新しない",
+                        );
 
-                        if answer == IDYES {
+                        if confirmed {
                             let prev = unsafe { SetCursor(LoadCursorW(None, IDC_WAIT).ok()) };
 
                             match crate::updater::perform_update(&info) {
@@ -95,15 +120,13 @@ impl AppWindow {
         let hwnd = self.hwnd;
         self.defer_modal(
             move || {
-                let answer = unsafe {
-                    crate::util::show_message_box(
-                        hwnd,
-                        "シェル統合",
-                        "ファイル関連付け・コンテキストメニュー・「送る」を登録しますか？",
-                        MB_YESNO | MB_ICONQUESTION,
-                    )
-                };
-                if answer != IDYES {
+                if !confirm(
+                    hwnd,
+                    "シェル統合",
+                    "ファイル関連付け・コンテキストメニュー・「送る」を登録しますか？",
+                    "登録する",
+                    "登録しない",
+                ) {
                     return;
                 }
 
@@ -134,15 +157,13 @@ impl AppWindow {
         let hwnd = self.hwnd;
         self.defer_modal(
             move || {
-                let answer = unsafe {
-                    crate::util::show_message_box(
-                        hwnd,
-                        "シェル統合",
-                        "ファイル関連付け・コンテキストメニュー・「送る」を解除しますか？",
-                        MB_YESNO | MB_ICONQUESTION,
-                    )
-                };
-                if answer != IDYES {
+                if !confirm(
+                    hwnd,
+                    "シェル統合",
+                    "ファイル関連付け・コンテキストメニュー・「送る」を解除しますか？",
+                    "解除する",
+                    "解除しない",
+                ) {
                     return;
                 }
 
