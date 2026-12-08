@@ -21,9 +21,6 @@ overrides:
   # textlint の設定読込側は js-yaml 5 の CORE_SCHEMA.withTags を使う。
   "rc-config-loader@4.2.0>js-yaml": ^5.5.0
   "micromark-extension-math@3.1.0>katex": 0.18.2
-  # markdownlint の固定依存による GHSA-gg6h-894w-4m9c を解消する。
-  # markdownlint が修正済みバージョンの re2js を要求するようになったら撤去する。
-  "markdownlint@0.42.0>re2js": ~2.8.8
   # textlint の glob 13 系を GHSA-3g3m-2fjr-6pw4 の修正済みバージョンへ更新し、minimatch 11 系も取り込む。
   # textlint が修正済みバージョンの glob を要求するようになったら撤去する。
   "textlint@16.1.3>glob": ^14.0.2
