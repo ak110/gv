@@ -192,23 +192,49 @@ dotfilesのコマンドが既にPATH上にあれば、同じ処理を`releaser p
 `releaser`はCI完了を待ち、リリースworkflowを起動・監視してローカルを同期する。
 `scripts/release.py`はworkflow内部の補助処理であり、開発者は`releaser`から起動する。
 
-タグの作成後にReleaseへZIPを載せる処理が失敗した場合は、元のRelease workflowを再実行する。
-タグを指定して起動し直す場合は、先に同じタグでCIを成功させる（以下の`v1.2.3`は対象のタグに置き換える）。
-自動リリースが作成したタグのcommitではpushによるCIが起動しないため、CIの実行がなければ手動で起動する。
+### 既存タグのZIPを補完する
 
-```cmd
-gh workflow run ci.yaml --ref v1.2.3
-```
+タグの作成後にReleaseへZIPを載せる処理が失敗した場合は、同じバージョンのZIPを補完する。
+再実行では元のrefとコミットを使う。
+元のRelease workflowを再実行する前に、その実行のworkflowが必須入力`expected_sha`と起動時のコミットSHAの一致を確認することを確かめる。
+さらに、実行ログで補完対象と同じタグが選ばれていることを確認する。
+タグから起動した実行なら、そのタグが指すコミットと元の実行のコミットが一致することを確かめる。
+`master`から新規リリースを起動した実行なら、タグが指すコミットの親が元の実行のコミットと一致することを確かめる。
+コミットが一致しない場合や、元の実行と同じ起動コミットでCIが成功したことを確認できない場合は再実行しない。
 
-そのタグのCIが失敗している場合は、ログを確認し、一時的な原因なら同じタグのCIを再実行する。
-タグのcommit自体の修正が必要なら同じタグのZIPは補完できない。修正後のcommitでCIを成功させ、新しいバージョンをリリースする。
+タグを指定してRelease workflowを起動する場合は、次の順に確認する。
+例の`v1.2.3`を元のリリース対象と同じ正規のバージョンタグに置き換える。
 
-そのタグのCIが成功したことを[Actions](https://github.com/ak110/gv/actions)で確認してから、タグのcommitでReleaseを起動する。
+1. タグが指すコミットの完全なSHAを取得する。
+   タグを指定すると、そのタグに含まれるworkflowが使われる。
 
-```cmd
-gh workflow run release.yaml --ref v1.2.3 -f bump=PATCH
-```
+   ```cmd
+   git rev-parse --verify "refs/tags/v1.2.3^{commit}"
+   git show refs/tags/v1.2.3:.github/workflows/release.yaml
+   ```
 
-既存タグからの起動では`bump`によるバージョン番号の変更は行わない。
+   タグ側のworkflowで`expected_sha`が必須入力であり、起動時のコミットSHAと異なる場合に処理が止まることを確認する。
 
-結果の確認: <https://github.com/ak110/gv/actions>
+2. [Actions](https://github.com/ak110/gv/actions)で同じタグの`ci.yaml`が成功し、その実行のコミットSHAが手順1のSHAと一致することを確認する。
+   自動リリースが作成したタグのコミットではpushによるCIが起動しないため、そのタグのCIの実行がなければ手動で起動する。
+
+   ```cmd
+   gh workflow run ci.yaml --ref v1.2.3
+   ```
+
+   CIが失敗した場合はログを確認し、一時的な原因なら同じタグのCIを再実行する。
+   CIの成功を確認できない場合や、CIのコミットSHAがタグのコミットSHAと異なる場合は、Releaseを起動しない。
+
+3. 同じタグを`--ref`に、CIで確認した40桁のコミットSHAを`expected_sha`に指定する。
+   次の例では`CI_COMMIT_SHA`をそのSHAに置き換える。
+
+   ```cmd
+   gh workflow run release.yaml --ref v1.2.3 -f bump=PATCH -f expected_sha=CI_COMMIT_SHA
+   ```
+
+   `bump`は必須入力だが、既存タグから起動する場合はバージョン番号を変更しない。
+   結果は[Actions](https://github.com/ak110/gv/actions)で確認する。
+
+コミットSHAの一致を確認しない旧タグや元の実行は補完に使わない。
+同じリリース対象を確認でき、コミットSHAが異なる場合に処理を止める既存の手順が見つかるまで補完を保留する。
+タグが指すコミット自体の修正が必要なら、修正後のコミットでCIを成功させ、`releaser`で新しいバージョンをリリースする。
