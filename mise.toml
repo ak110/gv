@@ -60,14 +60,14 @@ description = "開発環境のセットアップ"
 # `mise run setup-linux`が生成する`.mise.local.toml`は`CARGO_BUILD_TARGET`をWindowsターゲットにするため、
 # ホスト向けのツール導入ではこれを外す（外さないと`cargo install`もWindows向けにビルドする）。
 run = [
-  "env -u CARGO_BUILD_TARGET cargo install cargo-edit",
+  "env -u CARGO_BUILD_TARGET cargo install cargo-edit --version 0.13.13 --locked",
   "pnpm install",
   "git config --unset core.hooksPath || true",
   "mise exec -- prek install -c .pre-commit-config.yaml",
   "git config --local commit.template .gitmessage",
 ]
 run_windows = [
-  "cargo install cargo-edit",
+  "cargo install cargo-edit --version 0.13.13 --locked",
   "pnpm install",
   "git config --unset core.hooksPath & exit /b 0",
   "mise exec -- prek install -c .pre-commit-config.yaml",

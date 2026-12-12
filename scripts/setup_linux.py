@@ -52,6 +52,7 @@ def _clean_env() -> dict[str, str]:
     `cargo xwin env`も既存の`LIB`・`PATH`へ同じ値を重ねて出力するため、前回の値を外して初回と同じ環境にする。
     """
     env = dict(os.environ)
+    env.pop("CARGO_BUILD_TARGET", None)
     if not _OUTPUT.exists():
         return env
     previous = tomllib.loads(_OUTPUT.read_text(encoding="utf-8")).get("env", {})
