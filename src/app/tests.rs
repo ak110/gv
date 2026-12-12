@@ -243,7 +243,11 @@ fn file_list_selection_opens_marked_and_unmarked_images_with_or_without_prefetch
             }
             panel.set_selection(1);
             let state = app.borrow();
-            assert_eq!(state.document.current_path(), Some(target.as_path()));
+            let selected = state.document.current_path().unwrap();
+            assert_eq!(
+                selected.canonicalize().unwrap(),
+                target.canonicalize().unwrap()
+            );
             assert_eq!(state.document.current_image().unwrap().width, 7);
             assert_eq!(state.document.file_list().current().unwrap().marked, marked);
         }
