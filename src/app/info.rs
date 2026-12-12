@@ -69,7 +69,7 @@ impl AppWindow {
             Err(e) => {
                 let summary = "メタデータの取得に失敗しました";
                 let next_action = next_action::METADATA;
-                info_lines.push(format!("{summary}: {e:#}"));
+                info_lines.push(summary.to_string());
                 self.show_error_title(summary, next_action, Some(&format!("{e:#}")));
             }
         }

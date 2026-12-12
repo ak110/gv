@@ -155,10 +155,9 @@ impl FileListPanel {
         }
     }
 
-    pub fn format_label(info: &FileInfo, is_cached: bool) -> String {
+    pub fn format_label(info: &FileInfo) -> String {
         let mark = if info.marked { "\u{2605}" } else { "\u{3000}" };
-        let cache = if is_cached { "\u{25CF}" } else { "\u{25CB}" };
-        format!("{mark}{cache} {}", info.file_name)
+        format!("{mark} {}", info.file_name)
     }
 
     pub fn set_selection(&self, index: usize) {

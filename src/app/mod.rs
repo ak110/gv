@@ -21,7 +21,6 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -127,7 +126,6 @@ pub(crate) struct AppWindow {
     pub(crate) menu: HMENU,
     pub(crate) menu_visible: bool,
     pub(crate) file_list_panel: FileListPanel,
-    pub(crate) cached_indices: HashSet<usize>,
     pub(crate) monospace_font: MonospaceFont,
     pub(crate) selection: Selection,
     file_operation_directory: file_ops::FileOperationDirectory,
@@ -259,7 +257,6 @@ impl AppWindow {
             menu: menu_handle,
             menu_visible: true,
             file_list_panel,
-            cached_indices: HashSet::new(),
             monospace_font,
             selection: Selection::new(),
             file_operation_directory: file_ops::FileOperationDirectory::default(),
@@ -402,7 +399,7 @@ impl AppWindow {
                 "{loading_prefix}{display}{page_info}{mark_info}{sel_info}{expand_info} - ぐらびゅ"
             )
         } else {
-            concat!("ぐらびゅ v", env!("CARGO_PKG_VERSION")).to_string()
+            "ぐらびゅ".to_string()
         };
 
         let wide = crate::util::to_wide(title.trim_end_matches('\0'));

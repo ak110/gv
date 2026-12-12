@@ -139,6 +139,7 @@ impl PrefetchCoordinator {
         self.cache.take(index)
     }
 
+    #[cfg(test)]
     pub fn contains(&self, index: usize) -> bool {
         self.cache.contains(index)
     }

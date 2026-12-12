@@ -164,6 +164,10 @@ fn migrate_old_filenames() {
 fn print_help() {
     let key_path = crate::paths::key_config_path().ok();
     let keys = ui::key_config::KeyConfig::load(key_path.as_deref());
+    println!(
+        "ぐらびゅ v{} - Windows用画像ビューアー\n",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("{}", help::build_help(&keys));
 }
 

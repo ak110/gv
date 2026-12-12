@@ -1254,6 +1254,7 @@ impl Document {
             .metadata(&data, &current.source.filename_hint())
     }
 
+    #[cfg(test)]
     pub fn is_cached(&self, index: usize) -> bool {
         self.prefetch_coord.contains(index)
             || (self.file_list.current_index() == Some(index) && self.current_image.is_some())

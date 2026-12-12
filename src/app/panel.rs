@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use windows::Win32::Foundation::{LPARAM, LRESULT};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 use windows::Win32::UI::Controls::{
@@ -50,22 +48,6 @@ impl AppWindow {
             self.update_title();
             let panel = self.file_list_panel.clone();
             self.defer_ui(move || panel.set_selection(index));
-        }
-
-        if self.file_list_panel.is_visible() {
-            let doc = &self.document;
-            let len = doc.file_list().len();
-            let mut new_cached = HashSet::new();
-            for i in 0..len {
-                if doc.is_cached(i) {
-                    new_cached.insert(i);
-                }
-            }
-            for &i in self.cached_indices.symmetric_difference(&new_cached) {
-                let panel = self.file_list_panel.clone();
-                self.defer_ui(move || panel.update_item(i));
-            }
-            self.cached_indices = new_cached;
         }
     }
 
@@ -128,8 +110,7 @@ impl AppWindow {
                     let idx = dispinfo.item.iItem as usize;
                     let files = self.document.file_list().files();
                     if let Some(info) = files.get(idx) {
-                        let is_cached = self.document.is_cached(idx);
-                        let label = FileListPanel::format_label(info, is_cached);
+                        let label = FileListPanel::format_label(info);
                         let max = dispinfo.item.cchTextMax as usize;
                         if max > 0 && !dispinfo.item.pszText.0.is_null() {
                             let mut wide: Vec<u16> = label.encode_utf16().collect();
@@ -177,22 +158,7 @@ impl AppWindow {
         self.file_list_panel.toggle(self.fullscreen.is_fullscreen());
         let panel = self.file_list_panel.clone();
         self.defer_ui(move || panel.apply_visibility());
-        if self.file_list_panel.is_visible() {
-            let doc = &self.document;
-            let len = doc.file_list().len();
-            let panel = self.file_list_panel.clone();
-            self.defer_ui(move || panel.update(len));
-            if let Some(idx) = doc.file_list().current_index() {
-                let panel = self.file_list_panel.clone();
-                self.defer_ui(move || panel.set_selection(idx));
-            }
-            self.cached_indices.clear();
-            for i in 0..len {
-                if self.document.is_cached(i) {
-                    self.cached_indices.insert(i);
-                }
-            }
-        }
+        self.sync_file_list_panel();
         let (width, height) = crate::ui::window::get_client_size(self.hwnd);
         self.on_size(width, height);
         let hwnd = self.hwnd;

@@ -159,7 +159,7 @@ fn modal_listview_text_notification_returns_label_within_buffer_limit() {
     app.with_app(|state| {
         state.defer_modal(
             move || {
-                let expected: Vec<u16> = "★● あいうえお.png".encode_utf16().collect();
+                let expected: Vec<u16> = "★ あいうえお.png".encode_utf16().collect();
                 for capacity in [0usize, 1, 6, 64] {
                     let mut buffer = [0xFFFFu16; 64];
                     let mut info = NMLVDISPINFOW {
@@ -201,6 +201,53 @@ fn modal_listview_text_notification_returns_label_within_buffer_limit() {
         );
     });
     app.destroy();
+}
+
+#[test]
+fn file_list_selection_opens_marked_and_unmarked_images_with_or_without_prefetch() {
+    use std::time::{Duration, Instant};
+
+    let dir = TempDir::new("list_selection");
+    let first = dir.join("1.png");
+    let target = dir.join("2.png");
+    write_png(&first, &solid_image(4, 3, [10, 20, 30, 255]));
+    write_png(&target, &solid_image(7, 5, [30, 20, 10, 255]));
+    let app = TestApp::new();
+    assert_eq!(app.title(), "ぐらびゅ");
+    app.with_app(|state| state.execute_action(Action::ToggleFileList));
+    let panel = app.borrow().file_list_panel.clone();
+    for marked in [false, true] {
+        for cached in [false, true] {
+            app.with_app(|state| {
+                state.document.open(&first).unwrap();
+                state.sync_file_list_panel();
+                if marked {
+                    state.execute_action(Action::MarkInvertAll);
+                }
+            });
+            if cached {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !app.borrow().document.is_cached(1) {
+                    assert!(Instant::now() < deadline, "prefetch timed out");
+                    app.with_app(AppWindow::process_document_events);
+                    std::thread::yield_now();
+                }
+            }
+            {
+                let state = app.borrow();
+                assert_eq!(state.document.file_list().current_index(), Some(0));
+                assert_eq!(state.document.is_cached(1), cached);
+                let row = &state.document.file_list().files()[1];
+                let label = FileListPanel::format_label(row);
+                assert_eq!(label.trim_start(), if marked { "★ 2.png" } else { "2.png" });
+            }
+            panel.set_selection(1);
+            let state = app.borrow();
+            assert_eq!(state.document.current_path(), Some(target.as_path()));
+            assert_eq!(state.document.current_image().unwrap().width, 7);
+            assert_eq!(state.document.file_list().current().unwrap().marked, marked);
+        }
+    }
 }
 
 #[test]

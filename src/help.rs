@@ -27,9 +27,8 @@ const MAJOR_ACTIONS: &[(Action, &str)] = &[
 ];
 
 pub fn build_help(keys: &KeyConfig) -> String {
-    let mut text = format!(
-        "ぐらびゅ v{} - Windows用画像ビューアー\n\n使い方:\n  ぐらびゅ.exe [オプション] [ファイルパス]\n\nオプション:\n  --help, -h        このヘルプを表示します\n  --register        ファイル関連付け・コンテキストメニュー・送るを一括登録します\n  --unregister      一括解除します\n\n主要キーバインド:\n",
-        env!("CARGO_PKG_VERSION")
+    let mut text = String::from(
+        "使い方:\n  ぐらびゅ.exe [オプション] [ファイルパス]\n\nオプション:\n  --help, -h        このヘルプを表示します\n  --register        ファイル関連付け・コンテキストメニュー・送るを一括登録します\n  --unregister      一括解除します\n\n主要キーバインド:\n",
     );
     for &(action, label) in MAJOR_ACTIONS {
         let keys = keys.key_labels(action);
