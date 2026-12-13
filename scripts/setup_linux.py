@@ -2,6 +2,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -11,7 +12,7 @@ _TARGET_ENV = _TARGET.upper().replace("-", "_")
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _OUTPUT = _ROOT / ".mise.local.toml"
 _RUNNER = _ROOT / "scripts" / "cargo_runner_linux.sh"
-_EXPORT_PATTERN = re.compile(r'^export ([A-Za-z_][A-Za-z0-9_]*)="(.*)";$')
+_EXPORT_PATTERN = re.compile(r"^export ([A-Za-z_][A-Za-z0-9_]*)=(.*);$")
 
 # `cargo xwin env`の出力のうち保存しない変数。
 # - RUSTFLAGS: 空値の出力であり、ユーザーが設定した値を上書きしてしまう
@@ -33,14 +34,14 @@ def main() -> None:
     _run(["rustup", "target", "add", _TARGET], env)
     _run(["cargo", "install", "--locked", "cargo-xwin"], env)
     env_output = _run(["cargo", "xwin", "env", "--target", _TARGET], env, capture=True)
-    variables, paths = _parse_xwin_env(env_output, env)
+    variables, paths = parse_xwin_env(env_output, env)
     variables["CARGO_BUILD_TARGET"] = _TARGET
     rustflags_key = f"CARGO_TARGET_{_TARGET_ENV}_RUSTFLAGS"
     variables[rustflags_key] = (
         f"{variables.get(rustflags_key, '')} --cfg gv_no_rar".strip()
     )
     variables[f"CARGO_TARGET_{_TARGET_ENV}_RUNNER"] = str(_RUNNER)
-    _OUTPUT.write_text(_render(variables, paths), encoding="utf-8")
+    _OUTPUT.write_text(render_mise_config(variables, paths), encoding="utf-8")
     print(f"{_OUTPUT}へ保存した")
 
 
@@ -85,7 +86,7 @@ def _run(command: list[str], env: dict[str, str], capture: bool = False) -> str:
     return result.stdout if capture else ""
 
 
-def _parse_xwin_env(
+def parse_xwin_env(
     output: str, env: dict[str, str]
 ) -> tuple[dict[str, str], list[str]]:
     current_path = env.get("PATH", "").split(os.pathsep)
@@ -95,14 +96,15 @@ def _parse_xwin_env(
         match = _EXPORT_PATTERN.match(line.strip())
         if match is None:
             continue
-        name, value = match.groups()
+        name, raw_value = match.groups()
+        (value,) = shlex.split(raw_value)
         if name == "PATH":
             paths = [p for p in value.split(os.pathsep) if p and p not in current_path]
         elif name not in _EXCLUDED:
             variables[name] = value
     if not variables:
         print(
-            'cargo xwin envの出力から`export 名前="値";`形式の環境変数を読み取れない。\n'
+            "cargo xwin envの出力から`export 名前=値;`形式の環境変数を読み取れない。\n"
             f"`cargo xwin env --target {_TARGET}`を単独で実行して出力形式を確認する。"
             "cargo-xwinのバージョンによって出力形式が異なる場合は、`scripts/setup_linux.py`の読み取りを出力形式へ合わせてから"
             "`mise run setup-linux`を再実行する。",
@@ -112,7 +114,7 @@ def _parse_xwin_env(
     return variables, paths
 
 
-def _render(variables: dict[str, str], paths: list[str]) -> str:
+def render_mise_config(variables: dict[str, str], paths: list[str]) -> str:
     lines = [
         "# scripts/setup_linux.py が生成するLinuxクロスビルド用の設定（Git管理外）。",
         "# 再生成は`mise run setup-linux`で行う。",

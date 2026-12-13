@@ -17,6 +17,9 @@ description: ぐらびゅの開発環境の構築、開発コマンド、サプ�
 mise install && mise run setup
 ```
 
+WindowsでもLinuxでも、Gitの`core.hooksPath`が設定済みの場合、`mise run setup`はフックとGitの設定を変更しない。
+この場合はコミット前に`mise exec -- prek run --all-files`と`mise run test`を実行する。
+
 コーディングエージェントで開発する場合は、共通品質基準のプラグイン`agent-basics`（マーケットプレイス`ak110-dotfiles`）を導入する。
 Claude Codeでは、`.claude/settings.json`がマーケットプレイスの登録とプラグインの有効化をプロジェクトで共有する。
 未導入の端末ではプロジェクトを開いたときに導入を案内されるため、それに従うか次のコマンドで導入する。
@@ -49,7 +52,7 @@ mise install && mise run setup-linux
 続けてcargo-xwinが取得するMicrosoftのCRT・Windows SDK（利用はMicrosoftのライセンスへの同意を前提とする）の環境を
 Git管理外の`.mise.local.toml`へ保存し、`mise run setup`の手順も実行する。再実行しても同じ設定になる。
 
-構築後は`mise run test`・`mise run build`とpre-commitのhookをWindowsと同じ手順で使える。Windowsとの違いは次のとおり。
+構築後は`mise run test`・`mise run build`をWindowsと同じ手順で使える。Windowsとの違いは次のとおり。
 
 - RAR展開を除外してビルドする（`--cfg gv_no_rar`）。LinuxでビルドしたexeはRARを開けない
 - `cargo test`はテストのコンパイルまでとし、テストの実行はWindows CIが担う
@@ -169,11 +172,6 @@ uv run --project "..\dotfiles" --frozen --no-dev releaser --help
 ```
 
 dotfilesが既に別の場所にある場合は`..\dotfiles`をそのパスに置き換え、引用符で囲む。
-空白を含むパスでも1つの引数として渡せる。
-
-```cmd
-uv run --project "C:\work folder\dotfiles" --frozen --no-dev releaser --help
-```
 
 Pythonの必要バージョンと依存はdotfilesの`pyproject.toml`と`uv.lock`に従う。
 `--frozen`を付け、導入のためにロックファイルを更新しない。

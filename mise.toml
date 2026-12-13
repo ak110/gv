@@ -62,16 +62,12 @@ description = "開発環境のセットアップ"
 run = [
   "env -u CARGO_BUILD_TARGET cargo install cargo-edit --version 0.13.13 --locked",
   "pnpm install",
-  "git config --unset core.hooksPath || true",
-  "mise exec -- prek install -c .pre-commit-config.yaml",
-  "git config --local commit.template .gitmessage",
+  "uv run --no-project scripts/setup_git.py",
 ]
 run_windows = [
   "cargo install cargo-edit --version 0.13.13 --locked",
   "pnpm install",
-  "git config --unset core.hooksPath & exit /b 0",
-  "mise exec -- prek install -c .pre-commit-config.yaml",
-  "git config --local commit.template .gitmessage",
+  "uv run --no-project scripts/setup_git.py",
 ]
 
 [tasks.setup-linux]

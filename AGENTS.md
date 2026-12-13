@@ -15,6 +15,7 @@ Windows用画像ビューアー（Rust製）。多形式対応と高速切り替
 - コミット前の検証方法: `mise run test`
   - 特定ファイルに限定する場合は `uvx --exclude-newer-package pyfltr=false pyfltr run <path>` を使う
   - 修正後の再実行時は`--commands=cargo-clippy,cargo-test`等で限定して実行する（最終検証はCIに委ねる前提）
+- `core.hooksPath`が設定済みなら、セットアップはフックとGitの設定を変更しない。コミット前に[初回セットアップ](docs/development/development.md#初回セットアップ)の手順に従ってprekも手動で実行する
 
 ## アーキテクチャの参照先
 
@@ -49,15 +50,14 @@ SAFETYコメントの粒度判定基準は[.claude/agents/unsafe-reviewer.md](.c
 
 - Linux（Debian/Ubuntu）では最初に`mise run setup-linux`を実行する。
   cargo-xwinによるWindowsターゲット（x86_64-pc-windows-msvc）のクロスビルド環境がGit管理外の`.mise.local.toml`へ設定される。
-  以後は`mise run test`・`mise run build`とpre-commitのpyfltr hookをWindowsと同じ手順で使える
+  以後は`mise run test`・`mise run build`をWindowsと同じ手順で使える
   - LinuxビルドはRAR展開を除外する（`--cfg gv_no_rar`）。RAR関連のコードはLinuxのclippyとテストのコンパイルの対象外になる
   - Linuxの`cargo test`はテストのコンパイルまでとし、テストの実行はWindows CIが担う
   - 成果物は`target/x86_64-pc-windows-msvc/`配下へ出力される
 - Makefileではなく`mise.toml`のタスクを使用する。pre-commitフレームワークは`mise exec -- prek`で呼び出す
 - Windowsの通常テストには、表示しない実Win32ウィンドウとDirect2D資源を作成・破棄するテストが含まれる。
   `src/app/test_support.rs`の`TestApp`を使うapp層のテストと、`src/test_helpers.rs`の`HiddenWindow`を使う`src/render/d2d_renderer.rs`のテストが該当する。
-  対話中の端末でWindowsのテスト一式を背景で約130回反復した際、ユーザーの画面でウィンドウが開閉し、作業を妨げた。
-  画面に現れたウィンドウを生成したテストは特定していないため、反復の判断はテスト一式に適用する
+  反復中に画面上でウィンドウが開閉し、作業を妨げたため、Windowsのテスト全体に次の制約を適用する
   - 対話中のユーザー端末では、Windowsのテストを通常の検証に必要な回数だけ実行する
   - 再現率の測定などの反復実行は、対象を一部のテストに限定する場合も、一時branchをpushしてWindows CIで行う
   - Win32ウィンドウ、Direct2D、Shell UIなど対話デスクトップのOS・UI資源を生成するテストを追加した場合も同じ扱いとする
