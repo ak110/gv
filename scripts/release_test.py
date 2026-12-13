@@ -170,13 +170,24 @@ def test_publish_rejects_unattested_archive_without_writes() -> None:
             _check_publish(pathlib.Path(work), route, signed=False)
 
 
-def _check_publish(tmp_path: pathlib.Path, route: str, *, signed: bool) -> None:
+def test_publish_keeps_legacy_verification_notes(tmp_path: pathlib.Path) -> None:
+    _check_publish(
+        tmp_path,
+        "keep",
+        signed=True,
+        legacy_body="既存の変更履歴\r\n\r\n## ZIPのビルド来歴を検証する\r\n\r\n旧手順\r\n",
+    )
+
+
+def _check_publish(
+    tmp_path: pathlib.Path, route: str, *, signed: bool, legacy_body: str = ""
+) -> None:
     asset = tmp_path / "gv-v1.2.4.zip"
     asset.write_bytes(b"new distribution")
     notes = tmp_path / "notes.md"
     notes.write_text("変更履歴\n", encoding="utf-8")
     state: dict[str, str | bytes] = {
-        "body": "既存の変更履歴" if route != "create" else "",
+        "body": legacy_body or ("既存の変更履歴" if route != "create" else ""),
         "distribution": b"existing distribution" if route == "keep" else b"",
     }
     writes: list[str] = []
@@ -236,11 +247,7 @@ def _check_publish(tmp_path: pathlib.Path, route: str, *, signed: bool) -> None:
     asset_bytes = b"existing distribution" if route == "keep" else asset.read_bytes()
     assert verified == [(asset_bytes, source), (asset_bytes, source)]
     assert state["distribution"] == asset_bytes
-    assert (
-        writes
-        == {"create": ["create"], "upload": ["upload", "edit"], "keep": ["edit"]}[route]
-    )
-    _assert_notes(state["body"], "変更履歴" if route == "create" else "既存の変更履歴")
+    _assert_notes(state["body"], route, writes, legacy_body)
 
 
 def _fake_download(args: tuple[str, ...], asset: str, content: str | bytes) -> None:
@@ -249,22 +256,24 @@ def _fake_download(args: tuple[str, ...], asset: str, content: str | bytes) -> N
     pathlib.Path(args[-1]).write_bytes(content)
 
 
-def _assert_notes(body: str | bytes, original: str) -> None:
+def _assert_notes(
+    body: str | bytes, route: str, writes: list[str], legacy_body: str
+) -> None:
     assert isinstance(body, str)
-    assert body.startswith(original)
-    verify_command = (
-        "gh attestation verify gv-v1.2.4.zip --repo ak110/gv "
-        "--signer-workflow ak110/gv/.github/workflows/release.yaml"
-    )
-    assert body.count(verify_command) == 1
+    if legacy_body:
+        assert body == legacy_body
+        assert not writes
+        return
     assert (
-        'gh api repos/ak110/gv/commits/tags/v1.2.4 --jq ".sha, .parents[0].sha"' in body
+        writes
+        == {"create": ["create"], "upload": ["upload", "edit"], "keep": ["edit"]}[route]
     )
-    assert "--source-digest <SHA>" in body
-    assert "第1親のSHAで試す" in body
-    assert "検証が成功するまで展開しない" in body
-    assert "https://github.com/ak110/gv/attestations" in body
-    assert "gh auth login" in body and "GH_TOKEN" in body
+    original = "変更履歴" if route == "create" else "既存の変更履歴"
+    assert body == (
+        f"{original}\n\n"
+        "[ZIPのビルド来歴を検証する](https://ak110.github.io/gv/guide/getting-started.html#zipのビルド来歴を検証する)"
+        "・[証明の一覧](https://github.com/ak110/gv/attestations)\n"
+    )
 
 
 def test_publish_does_not_treat_network_failure_as_missing_release() -> None:

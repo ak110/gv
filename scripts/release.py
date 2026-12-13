@@ -159,29 +159,11 @@ def _verify_attestation(
     _run(*command, sources[-1])
 
 
-def _attestation_notes(repository: str, tag: str, asset_name: str) -> str:
-    verify_command = (
-        f"gh attestation verify {asset_name} --repo {repository} "
-        f"--signer-workflow {repository}/.github/workflows/release.yaml"
+def _attestation_notes(repository: str) -> str:
+    return (
+        "[ZIPのビルド来歴を検証する](https://ak110.github.io/gv/guide/getting-started.html#zipのビルド来歴を検証する)"
+        f"・[証明の一覧](https://github.com/{repository}/attestations)"
     )
-    return f"""## ZIPのビルド来歴を検証する
-
-GitHub CLIを `gh auth login` または `GH_TOKEN` で認証し、ダウンロードしたZIPを検証する。
-
-```text
-{verify_command}
-```
-
-次に、リリースタグのcommitとその第1親（バージョン番号更新前のcommit）のSHAを取得する。出力はこの順に並ぶ。
-
-```text
-gh api repos/{repository}/commits/tags/{tag} --jq ".sha, .parents[0].sha"
-```
-
-最初の検証コマンドの末尾に `--source-digest <SHA>` を追加し、タグのSHAに置き換えて実行する。
-一致しない場合は第1親のSHAで試す。どちらかで検証が成功すれば、ZIPの署名元とソースcommitの両方を確認できたことになる。
-どちらでも成功しない場合は、バージョン番号・ZIP・認証を確認し、検証が成功するまで展開しない。
-[証明の一覧](https://github.com/{repository}/attestations)でも確認できる。"""
 
 
 def _append_notes(body: str, guidance: str) -> str:
@@ -211,7 +193,7 @@ def publish(
         "git", "rev-list", "--parents", "-n", "1", f"refs/tags/{tag}"
     ).split()
     sources = parents[:1] + [commit]
-    guidance = _attestation_notes(repository, tag, asset.name)
+    guidance = _attestation_notes(repository)
     updated_notes = None
     if tag not in releases:
         _verify_attestation(repository, asset, sources)
@@ -263,7 +245,8 @@ def publish(
             _verify_attestation(repository, asset, sources)
             _run("gh", "release", "upload", tag, str(asset), "--repo", repository)
         body = data["body"]
-        if guidance not in body.replace("\r\n", "\n"):
+        lines = body.splitlines()
+        if guidance not in lines and "## ZIPのビルド来歴を検証する" not in lines:
             updated_notes = _append_notes(body, guidance)
     data = json.loads(
         _run("gh", "release", "view", tag, "--repo", repository, "--json", "assets")
