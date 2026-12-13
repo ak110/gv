@@ -130,28 +130,6 @@ impl Drop for PrefetchEngine {
     }
 }
 
-struct ComGuard;
-
-impl ComGuard {
-    fn init() -> Self {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(
-                None,
-                windows::Win32::System::Com::COINIT_MULTITHREADED,
-            );
-        }
-        Self
-    }
-}
-
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        unsafe {
-            windows::Win32::System::Com::CoUninitialize();
-        }
-    }
-}
-
 fn worker_loop(
     request_rx: Receiver<LoadRequest>,
     response_tx: Sender<LoadResponse>,
@@ -162,7 +140,9 @@ fn worker_loop(
     zip_buffers: Arc<RwLock<HashMap<PathBuf, ZipBuffer>>>,
 ) {
     // PDFレンダリングにWinRT APIが必要なのでCOM初期化
-    let _com = ComGuard::init();
+    let _com = crate::util::MtaGuard::init().map_err(|err| {
+        eprintln!("先読みスレッドのCOM初期化に失敗しました。PDF以外の先読みを続けます: {err}");
+    });
 
     while let Ok(request) = request_rx.recv() {
         match request {

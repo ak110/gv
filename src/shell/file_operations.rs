@@ -88,8 +88,8 @@ impl Drop for PendingSave {
 
 pub fn delete_to_recycle_bin(hwnd: HWND, paths: &[&Path]) -> Result<bool> {
     #[cfg(test)]
-    if let Some(result) = test_driver::capture_operation("delete", paths) {
-        return Ok(result);
+    if test_driver::intercept_operation("delete", paths) {
+        return Ok(false);
     }
     if paths.is_empty() {
         return Ok(false);
@@ -107,8 +107,8 @@ pub fn delete_to_recycle_bin(hwnd: HWND, paths: &[&Path]) -> Result<bool> {
 
 pub fn move_files(hwnd: HWND, paths: &[&Path], dest: &Path) -> Result<bool> {
     #[cfg(test)]
-    if let Some(result) = test_driver::capture_operation("move", paths) {
-        return Ok(result);
+    if test_driver::intercept_operation("move", paths) {
+        return Ok(false);
     }
     if paths.is_empty() {
         return Ok(false);
@@ -130,8 +130,8 @@ pub fn move_files(hwnd: HWND, paths: &[&Path], dest: &Path) -> Result<bool> {
 
 pub fn move_single_file(hwnd: HWND, src: &Path, dest: &Path) -> Result<bool> {
     #[cfg(test)]
-    if let Some(result) = test_driver::capture_operation("move_single", &[src]) {
-        return Ok(result);
+    if test_driver::intercept_operation("move_single", &[src]) {
+        return Ok(false);
     }
     unsafe {
         let op = create_file_operation(hwnd, FOFLAG_ALLOWUNDO)?;
@@ -277,18 +277,16 @@ pub(crate) mod test_driver {
         })
     }
 
-    pub(super) fn capture_operation(kind: &'static str, paths: &[&Path]) -> Option<bool> {
+    pub(super) fn intercept_operation(kind: &'static str, paths: &[&Path]) -> bool {
         DRIVER.with(|slot| {
             let mut slot = slot.borrow_mut();
-            let driver = slot.as_mut()?;
+            let Some(driver) = slot.as_mut() else {
+                return false;
+            };
             driver
                 .operations
                 .push((kind, paths.iter().map(|path| path.to_path_buf()).collect()));
-            if driver.allow_real_moves && matches!(kind, "move" | "move_single") {
-                None
-            } else {
-                Some(false)
-            }
+            !(driver.allow_real_moves && matches!(kind, "move" | "move_single"))
         })
     }
 }

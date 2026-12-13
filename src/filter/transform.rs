@@ -134,10 +134,17 @@ pub fn rotate_270(image: &DecodedImage) -> DecodedImage {
 }
 
 fn rotation_byte_offset(width: u32, x: u32, y: u32) -> usize {
-    ((y * width + x) * 4) as usize
+    crop_byte_offset(width as usize, x as usize, y as usize)
 }
 
-pub fn rotate_arbitrary(image: &DecodedImage, degrees: f64) -> DecodedImage {
+pub fn rotate_arbitrary(image: &DecodedImage, degrees: f64) -> Result<DecodedImage> {
+    match degrees.rem_euclid(360.0) {
+        0.0 => return Ok(image.clone()),
+        90.0 => return Ok(rotate_90(image)),
+        180.0 => return Ok(rotate_180(image)),
+        270.0 => return Ok(rotate_270(image)),
+        _ => {}
+    }
     let rad = degrees.to_radians();
     let cos = rad.cos();
     let sin = rad.sin();
@@ -159,15 +166,19 @@ pub fn rotate_arbitrary(image: &DecodedImage, degrees: f64) -> DecodedImage {
     let new_w = (max_x - min_x).ceil() as u32;
     let new_h = (max_y - min_y).ceil() as u32;
     if new_w == 0 || new_h == 0 {
-        return DecodedImage {
+        return Ok(DecodedImage {
             data: image.data.clone(),
             width: image.width,
             height: image.height,
-        };
+        });
     }
 
     let src_w = image.width as usize;
-    let mut data = vec![0u8; rotation_byte_offset(new_w, 0, new_h)];
+    let len = rotation_byte_offset(new_w, 0, new_h);
+    let mut data = Vec::new();
+    data.try_reserve_exact(len)
+        .context("回転後の画像用メモリーを確保できません")?;
+    data.resize(len, 0u8);
 
     let cos_inv = cos;
     let sin_inv = -sin;
@@ -209,11 +220,11 @@ pub fn rotate_arbitrary(image: &DecodedImage, degrees: f64) -> DecodedImage {
         }
     }
 
-    DecodedImage {
+    Ok(DecodedImage {
         data,
         width: new_w,
         height: new_h,
-    }
+    })
 }
 
 pub fn resize(image: &DecodedImage, new_width: u32, new_height: u32) -> Result<DecodedImage> {
@@ -468,7 +479,7 @@ mod tests {
     #[test]
     fn rotate_arbitrary_0_identity() {
         let img = test_image_4x4();
-        let rotated = rotate_arbitrary(&img, 0.0);
+        let rotated = rotate_arbitrary(&img, 0.0).unwrap();
         assert_eq!(rotated.width, img.width);
         assert_eq!(rotated.height, img.height);
         assert_eq!(rotated.data, img.data);

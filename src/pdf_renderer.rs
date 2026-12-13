@@ -28,7 +28,6 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::WinRT::Pdf::{PDF_RENDER_PARAMS, PdfCreateRenderer};
 use windows::core::{IUnknown, Interface as _};
 
@@ -113,6 +112,14 @@ fn create_d3d_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     bail!("Direct3Dデバイス作成失敗")
 }
 
+struct MappedTexture<'a>(&'a ID3D11DeviceContext, &'a ID3D11Texture2D);
+
+impl Drop for MappedTexture<'_> {
+    fn drop(&mut self) {
+        unsafe { self.0.Unmap(self.1, 0) };
+    }
+}
+
 fn render_page_to_rgba(page: &PdfPage, width: u32, height: u32) -> Result<DecodedImage> {
     let (device, context) = create_d3d_device()?;
 
@@ -175,6 +182,7 @@ fn render_page_to_rgba(page: &PdfPage, width: u32, height: u32) -> Result<Decode
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
     unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped)) }
         .context("描画結果の読み取り失敗")?;
+    let _mapping = MappedTexture(&context, &staging);
     let row_bytes = width as usize * 4;
     let mut data = Vec::with_capacity(row_bytes * height as usize);
     for y in 0..height as usize {
@@ -191,7 +199,6 @@ fn render_page_to_rgba(page: &PdfPage, width: u32, height: u32) -> Result<Decode
             data.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
     }
-    unsafe { context.Unmap(&staging, 0) };
 
     Ok(DecodedImage {
         data,
@@ -206,14 +213,8 @@ fn render_page_to_rgba(page: &PdfPage, width: u32, height: u32) -> Result<Decode
 pub fn get_pdf_page_count_safe(pdf_path: &Path) -> Result<u32> {
     let path = pdf_path.to_path_buf();
     std::thread::spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        let result = get_pdf_page_count(&path);
-        unsafe {
-            CoUninitialize();
-        }
-        result
+        let _com = crate::util::MtaGuard::init().context("PDFスレッドのCOM初期化失敗")?;
+        get_pdf_page_count(&path)
     })
     .join()
     .map_err(|_| anyhow::anyhow!("PDFスレッドがパニック"))?
@@ -222,14 +223,8 @@ pub fn get_pdf_page_count_safe(pdf_path: &Path) -> Result<u32> {
 pub fn render_pdf_page_safe(pdf_path: &Path, page_index: u32) -> Result<DecodedImage> {
     let path = pdf_path.to_path_buf();
     std::thread::spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        let result = render_pdf_page(&path, page_index);
-        unsafe {
-            CoUninitialize();
-        }
-        result
+        let _com = crate::util::MtaGuard::init().context("PDFスレッドのCOM初期化失敗")?;
+        render_pdf_page(&path, page_index)
     })
     .join()
     .map_err(|_| anyhow::anyhow!("PDFスレッドがパニック"))?

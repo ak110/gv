@@ -63,6 +63,22 @@ pub unsafe fn show_message_box(
     }
 }
 
+pub(crate) struct MtaGuard(std::marker::PhantomData<std::rc::Rc<()>>);
+
+impl MtaGuard {
+    pub(crate) fn init() -> windows::core::Result<Self> {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        Ok(Self(std::marker::PhantomData))
+    }
+}
+
+impl Drop for MtaGuard {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -288,12 +288,7 @@ impl FileList {
             return;
         }
         self.with_position_preserved(|this| {
-            let len = this.files.len();
-            let mut rng = SimpleRng::new();
-            for i in (1..len).rev() {
-                let j = rng.next_usize(i + 1);
-                this.files.swap(i, j);
-            }
+            SimpleRng::new().shuffle(&mut this.files);
         });
     }
 
@@ -314,14 +309,7 @@ impl FileList {
                 groups[idx].push(file);
             }
 
-            let glen = groups.len();
-            if glen > 1 {
-                let mut rng = SimpleRng::new();
-                for i in (1..glen).rev() {
-                    let j = rng.next_usize(i + 1);
-                    groups.swap(i, j);
-                }
-            }
+            SimpleRng::new().shuffle(&mut groups);
 
             for group in groups {
                 this.files.extend(group);

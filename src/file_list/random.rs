@@ -13,6 +13,12 @@ impl SimpleRng {
         Self(seed | 1)
     }
 
+    pub(super) fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            items.swap(i, self.next_usize(i + 1));
+        }
+    }
+
     pub(crate) fn step(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -33,4 +39,11 @@ impl SimpleRng {
         }
         (m >> 64) as usize
     }
+}
+
+#[test]
+fn shuffle_with_fixed_seed() {
+    let mut values = [0, 1, 2, 3];
+    SimpleRng(1).shuffle(&mut values);
+    assert_eq!(values, [2, 1, 3, 0]);
 }

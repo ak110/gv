@@ -192,7 +192,10 @@ impl Config {
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)]
+#[allow(
+    clippy::float_cmp,
+    reason = "設定の往復で値が完全に一致することを検査する"
+)]
 mod tests {
     use super::*;
 

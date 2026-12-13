@@ -1,4 +1,5 @@
 use super::{AppWindow, next_action};
+use crate::bookmark::BOOKMARK_EXTENSION;
 
 impl AppWindow {
     pub(super) fn action_bookmark_load(&mut self) {
@@ -62,12 +63,32 @@ impl AppWindow {
         let hwnd = self.hwnd;
         self.defer_modal(
             move || {
-                crate::bookmark::save_bookmark(
+                let dir = crate::bookmark::bookmark_dir();
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    eprintln!(
+                        "警告: ブックマークディレクトリ作成失敗: {} ({e})",
+                        dir.display()
+                    );
+                }
+
+                let save_path = crate::ui::file_dialog::save_file_dialog(
                     hwnd,
-                    &snapshot.entries,
-                    snapshot.index,
-                    &initial_name,
-                )
+                    crate::ui::file_dialog::SaveFileDialogParams {
+                        default_name: &initial_name,
+                        filter_name: "ぐらびゅブックマーク",
+                        filter_ext: &format!("*{BOOKMARK_EXTENSION}"),
+                        default_ext: BOOKMARK_EXTENSION.trim_start_matches('.'),
+                        initial_dir: Some(&dir),
+                        ..Default::default()
+                    },
+                )?;
+
+                let Some(save_path) = save_path else {
+                    return Ok(None);
+                };
+
+                crate::bookmark::save_bookmark(&save_path, &snapshot.entries, snapshot.index)?;
+                Ok(Some(save_path))
             },
             move |app, result| {
                 if let Some(saved_path) =

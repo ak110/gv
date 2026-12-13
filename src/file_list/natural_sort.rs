@@ -1,25 +1,17 @@
+use crate::util::to_wide;
 use std::cmp::Ordering;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 
 use windows::Win32::UI::Shell::StrCmpLogicalW;
 use windows::core::PCWSTR;
 
 pub(super) fn compare_explorer(a: &str, b: &str) -> Ordering {
-    let wa = to_wide_null(a);
-    let wb = to_wide_null(b);
+    let wa = to_wide(a);
+    let wb = to_wide(b);
     // SAFETY: `wa` / `wb` はいずれも末尾 `0` 付きの有効な UTF-16 バッファで、
     // 関数呼び出し中は所有権を保持しているため、`PCWSTR` の指す先は live である。
     // `StrCmpLogicalW` は読み取りのみで副作用を持たない。
     let result = unsafe { StrCmpLogicalW(PCWSTR(wa.as_ptr()), PCWSTR(wb.as_ptr())) };
     result.cmp(&0)
-}
-
-fn to_wide_null(s: &str) -> Vec<u16> {
-    OsStr::new(s)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
 }
 
 #[cfg(test)]

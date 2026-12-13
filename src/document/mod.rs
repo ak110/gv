@@ -1643,15 +1643,23 @@ mod tests {
         };
 
         let (mut doc, _rx) = test_document();
-        doc.start_prefetch(Arc::new(|| {}), 64 * 1024 * 1024, 1024)
-            .unwrap();
+        let (tx, ready) = std::sync::mpsc::channel();
+        doc.start_prefetch(
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+            64 * 1024 * 1024,
+            1024,
+        )
+        .unwrap();
         doc.open_folder(&folder).unwrap();
         assert_eq!(current(&doc), expected[0], "file");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !doc.prefetch_coord.contains(1) {
-            assert!(std::time::Instant::now() < deadline, "prefetch timed out");
+            ready
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("prefetch timed out");
             doc.process_prefetch_responses();
-            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         doc.navigate_relative(1);
         assert_eq!(current(&doc), expected[1], "prefetched");

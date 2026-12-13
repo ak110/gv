@@ -25,8 +25,8 @@ impl PixelRect {
         let ih = img_height as i32;
         let x = self.x.clamp(0, iw);
         let y = self.y.clamp(0, ih);
-        let r = (self.x + self.width).clamp(0, iw);
-        let b = (self.y + self.height).clamp(0, ih);
+        let r = self.x.saturating_add(self.width).clamp(0, iw);
+        let b = self.y.saturating_add(self.height).clamp(0, ih);
         Self {
             x,
             y,

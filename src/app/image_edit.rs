@@ -21,10 +21,18 @@ impl AppWindow {
                     app.take_success("ダイアログの表示", next_action::DIALOG_RETRY, result)
                     && let Some(img) = app.document.current_image()
                 {
-                    let result = crate::filter::transform::rotate_arbitrary(img, degrees);
-                    app.selection.deselect();
-                    app.document.apply_edit(result);
-                    app.process_document_events();
+                    match crate::filter::transform::rotate_arbitrary(img, degrees) {
+                        Ok(result) => {
+                            app.selection.deselect();
+                            app.document.apply_edit(result);
+                            app.process_document_events();
+                        }
+                        Err(e) => app.show_error_title(
+                            "角度指定回転に失敗しました",
+                            "「解像度の変更」で幅と高さを小さくしてから再度回転してください",
+                            Some(&e.to_string()),
+                        ),
+                    }
                 }
             },
         );

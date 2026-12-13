@@ -17,40 +17,70 @@ use crate::util::to_wide;
 
 const CF_UNICODETEXT: u32 = 13;
 
-pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> Result<()> {
-    let wide = to_wide(text);
-    let byte_len = wide.len() * 2;
+struct Clipboard;
 
-    // SAFETY:
-    // - hwnd は呼び出し元から渡された有効なウィンドウハンドル。
-    // - GlobalAlloc(GMEM_MOVEABLE, byte_len) で確保した領域に GlobalLock で得たポインタへ
-    //   wide (Vec<u16>) を byte_len バイトだけコピーする。コピー元・先ともに少なくとも
-    //   byte_len バイトが確保済みで領域は重ならない。
-    // - SetClipboardData 成功後はクリップボードがメモリの所有権を取るため呼び出し元では解放しない。
-    //   失敗時は所有権が移転しないため GlobalFree で解放する。
-    unsafe {
-        OpenClipboard(Some(hwnd)).context("クリップボードを開けない")?;
-        let _ = EmptyClipboard();
+impl Clipboard {
+    fn open(hwnd: HWND) -> Result<Self> {
+        unsafe { OpenClipboard(Some(hwnd)) }.context("クリップボードを開けない")?;
+        Ok(Self)
+    }
+}
 
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len).context("GlobalAlloc失敗")?;
-        let ptr = GlobalLock(hmem);
-        if ptr.is_null() {
-            let _ = GlobalFree(hmem);
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        unsafe {
             let _ = CloseClipboard();
+        }
+    }
+}
+
+struct OwnedMemory(HGLOBAL);
+
+impl Drop for OwnedMemory {
+    fn drop(&mut self) {
+        let _ = GlobalFree(self.0);
+    }
+}
+
+struct GlobalLockGuard(HGLOBAL);
+
+impl Drop for GlobalLockGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = GlobalUnlock(self.0);
+        }
+    }
+}
+
+fn copy_bytes(hwnd: HWND, format: u32, bytes: &[u8]) -> Result<()> {
+    // SAFETY: bytes と同じ長さの独立した領域を確保し、ロック中だけ書き込む。
+    // SAFETY: SetClipboardData の成功時だけ所有権が移るので、失敗時は OwnedMemory が解放する。
+    unsafe {
+        let memory =
+            OwnedMemory(GlobalAlloc(GMEM_MOVEABLE, bytes.len()).context("GlobalAlloc失敗")?);
+        let ptr = GlobalLock(memory.0);
+        if ptr.is_null() {
             bail!("GlobalLock失敗");
         }
-        std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), ptr.cast::<u8>(), byte_len);
-        let _ = GlobalUnlock(hmem);
-
-        let handle = windows::Win32::Foundation::HANDLE(hmem.0.cast());
-        if SetClipboardData(CF_UNICODETEXT, Some(handle)).is_err() {
-            let _ = GlobalFree(hmem);
-            let _ = CloseClipboard();
-            bail!("SetClipboardData失敗");
-        }
-        let _ = CloseClipboard();
+        let lock = GlobalLockGuard(memory.0);
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+        drop(lock);
+        let _clipboard = Clipboard::open(hwnd)?;
+        EmptyClipboard().context("クリップボードを空にできません")?;
+        let handle = windows::Win32::Foundation::HANDLE(memory.0.0.cast());
+        SetClipboardData(format, Some(handle)).context("SetClipboardData失敗")?;
+        std::mem::forget(memory);
     }
     Ok(())
+}
+
+pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> Result<()> {
+    let wide = to_wide(text);
+    // SAFETY: 初期化済みの u16 配列を元の配列の生存中にバイト列として読み取る。
+    let bytes = unsafe {
+        std::slice::from_raw_parts(wide.as_ptr().cast(), std::mem::size_of_val(wide.as_slice()))
+    };
+    copy_bytes(hwnd, CF_UNICODETEXT, bytes)
 }
 
 pub fn copy_image_to_clipboard(hwnd: HWND, image: &DecodedImage) -> Result<()> {
@@ -79,34 +109,7 @@ pub fn copy_image_to_clipboard(hwnd: HWND, image: &DecodedImage) -> Result<()> {
         }
     }
 
-    // SAFETY:
-    // - dib は total_size バイトの Vec で初期化済み。GlobalAlloc(GMEM_MOVEABLE, total_size) で
-    //   確保した領域に同じバイト数だけコピーするので両側のバウンドは満たされる。
-    // - SetClipboardData 成功後はクリップボードがメモリの所有権を取るため呼び出し元では解放しない。
-    //   失敗時は所有権が移転しないため GlobalFree で解放する。
-    unsafe {
-        OpenClipboard(Some(hwnd)).context("クリップボードを開けない")?;
-        let _ = EmptyClipboard();
-
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, total_size).context("GlobalAlloc失敗")?;
-        let ptr = GlobalLock(hmem);
-        if ptr.is_null() {
-            let _ = GlobalFree(hmem);
-            let _ = CloseClipboard();
-            bail!("GlobalLock失敗");
-        }
-        std::ptr::copy_nonoverlapping(dib.as_ptr(), ptr.cast::<u8>(), total_size);
-        let _ = GlobalUnlock(hmem);
-
-        let handle = windows::Win32::Foundation::HANDLE(hmem.0.cast());
-        if SetClipboardData(CF_DIB.0 as u32, Some(handle)).is_err() {
-            let _ = GlobalFree(hmem);
-            let _ = CloseClipboard();
-            bail!("SetClipboardData失敗");
-        }
-        let _ = CloseClipboard();
-    }
-    Ok(())
+    copy_bytes(hwnd, CF_DIB.0 as u32, &dib)
 }
 
 pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
@@ -120,25 +123,22 @@ pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
     // - V4/V5ヘッダのアルファマスク読み取り (header.add(52)) は data_size >= bi_size の
     //   バウンドチェック済みであり、bi_size >= 108 のとき確保領域内アクセスとなる。
     unsafe {
-        OpenClipboard(Some(hwnd)).context("クリップボードを開けない")?;
+        let _clipboard = Clipboard::open(hwnd)?;
 
         let handle = GetClipboardData(CF_DIB.0 as u32);
         let Ok(handle) = handle else {
-            let _ = CloseClipboard();
             return Ok(None);
         };
 
         let hglobal = windows::Win32::Foundation::HGLOBAL(handle.0.cast());
         let ptr = GlobalLock(hglobal);
         if ptr.is_null() {
-            let _ = CloseClipboard();
             bail!("GlobalLock失敗");
         }
 
+        let _lock = GlobalLockGuard(hglobal);
         let data_size = GlobalSize(hglobal);
         if data_size < 40 {
-            let _ = GlobalUnlock(hglobal);
-            let _ = CloseClipboard();
             bail!("DIBデータが不正 (サイズ不足)");
         }
 
@@ -152,8 +152,6 @@ pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
         let top_down = height < 0;
 
         if bit_count != 24 && bit_count != 32 {
-            let _ = GlobalUnlock(hglobal);
-            let _ = CloseClipboard();
             bail!("未対応のDIBビット深度: {bit_count}");
         }
 
@@ -162,8 +160,6 @@ pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
             u32::from_le_bytes(std::ptr::read_unaligned(header.add(16).cast::<[u8; 4]>()));
 
         if bi_size < 40 {
-            let _ = GlobalUnlock(hglobal);
-            let _ = CloseClipboard();
             bail!("DIBヘッダサイズが不正: {bi_size}");
         }
 
@@ -181,8 +177,6 @@ pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
         let required_size =
             pixel_offset.saturating_add(src_row_stride.saturating_mul(abs_height as usize));
         if required_size > data_size {
-            let _ = GlobalUnlock(hglobal);
-            let _ = CloseClipboard();
             bail!("DIBデータが不正 (ピクセルデータ不足)");
         }
 
@@ -210,9 +204,6 @@ pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
                 };
             }
         }
-
-        let _ = GlobalUnlock(hglobal);
-        let _ = CloseClipboard();
 
         Ok(Some(DecodedImage {
             data: rgba,

@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use windows::Win32::Foundation::HWND;
 
 use crate::file_info::FileSource;
 
@@ -63,40 +62,13 @@ fn build_initial_save_name_at(
 }
 
 pub fn save_bookmark(
-    hwnd: HWND,
+    save_path: &Path,
     entries: &[FileSource],
     current_index: Option<usize>,
-    initial_name: &str,
-) -> Result<Option<PathBuf>> {
-    let dir = bookmark_dir();
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!(
-            "警告: ブックマークディレクトリ作成失敗: {} ({e})",
-            dir.display()
-        );
-    }
-
-    let save_path = crate::ui::file_dialog::save_file_dialog(
-        hwnd,
-        crate::ui::file_dialog::SaveFileDialogParams {
-            default_name: initial_name,
-            filter_name: "ぐらびゅブックマーク",
-            filter_ext: &format!("*{BOOKMARK_EXTENSION}"),
-            default_ext: BOOKMARK_EXTENSION.trim_start_matches('.'),
-            initial_dir: Some(&dir),
-            ..Default::default()
-        },
-    )?;
-
-    let Some(save_path) = save_path else {
-        return Ok(None);
-    };
-
+) -> Result<()> {
     let content = format_bookmark(entries, current_index);
-    crate::shell::file_operations::write_atomic(&save_path, content.as_bytes())
-        .with_context(|| format!("ブックマーク保存失敗: {}", save_path.display()))?;
-
-    Ok(Some(save_path))
+    crate::shell::file_operations::write_atomic(save_path, content.as_bytes())
+        .with_context(|| format!("ブックマーク保存失敗: {}", save_path.display()))
 }
 
 fn format_bookmark(entries: &[FileSource], current_index: Option<usize>) -> String {

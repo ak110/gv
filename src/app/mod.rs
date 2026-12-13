@@ -160,7 +160,10 @@ impl AppWindow {
         let icon = unsafe {
             let hmodule = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).ok();
             let hinstance = hmodule.map(|m| windows::Win32::Foundation::HINSTANCE(m.0));
-            #[allow(clippy::manual_dangling_ptr)]
+            #[allow(
+                clippy::manual_dangling_ptr,
+                reason = "MAKEINTRESOURCEに相当するアイコンIDを渡す"
+            )]
             LoadIconW(hinstance, windows::core::PCWSTR(1 as *const u16)).ok()
         };
         window::register_window_class_with_icon(class_name, Some(Self::wnd_proc), icon)?;

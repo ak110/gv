@@ -95,7 +95,10 @@ pub fn dib_to_rgba(bmi_ptr: *const u8, bits_ptr: *const u8) -> Result<DecodedIma
         bail!("DIBポインタがnull");
     }
 
-    #[allow(clippy::cast_ptr_alignment)]
+    #[allow(
+        clippy::cast_ptr_alignment,
+        reason = "プラグインから受け取ったBITMAPINFOの先頭を参照する"
+    )]
     let bih = unsafe { &*bmi_ptr.cast::<BitmapInfoHeader>() };
     let width = bih.bi_width;
     let height = bih.bi_height;
@@ -221,7 +224,10 @@ pub fn dib_to_rgba(bmi_ptr: *const u8, bits_ptr: *const u8) -> Result<DecodedIma
 }
 
 #[repr(C)]
-#[allow(clippy::struct_field_names)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "BITMAPINFOHEADERのフィールド名に合わせる"
+)]
 struct BitmapInfoHeader {
     bi_size: u32,
     bi_width: i32,

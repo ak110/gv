@@ -112,7 +112,9 @@ fn transforms_all_small_images() {
             assert_mapping(&half, &src, w, h, |x, y| (w - 1 - x, h - 1 - y));
             assert_image(&rotate_180(&half), &src);
             assert_mapping(&rotate_270(&src), &src, h, w, |x, y| (w - 1 - y, x));
-            assert_image(&rotate_arbitrary(&src, 0.0), &src);
+            for angle in [0.0, 360.0, -360.0] {
+                assert_image(&rotate_arbitrary(&src, angle).unwrap(), &src);
+            }
 
             for dst_w in 0..=5 {
                 for dst_h in 0..=5 {
@@ -130,7 +132,6 @@ fn transforms_all_small_images() {
 }
 
 #[test]
-#[ignore = "既知の反例: 矩形端の加算が i32 の範囲を超える"]
 fn clamp_signed_extremes() {
     let extremes = [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX];
     for dimension in 1..=4 {
@@ -162,19 +163,13 @@ fn clamp_signed_extremes() {
 }
 
 fn assert_arbitrary_angle(src: &DecodedImage, angle: i32) {
-    let (sine, cosine) = match angle {
-        0 => (0.0, 1.0),
-        90 => (1.0, 0.0),
-        180 => (0.0, -1.0),
-        270 => (-1.0, 0.0),
-        _ => f64::from(angle).to_radians().sin_cos(),
-    };
+    let (sine, cosine) = f64::from(angle).to_radians().sin_cos();
     let (w, h) = (f64::from(src.width), f64::from(src.height));
     let left = (cosine * w).min(0.0) + (-sine * h).min(0.0);
     let top = (sine * w).min(0.0) + (cosine * h).min(0.0);
     let width = (cosine.abs() * w + sine.abs() * h).ceil() as u32;
     let height = (sine.abs() * w + cosine.abs() * h).ceil() as u32;
-    let actual = rotate_arbitrary(src, f64::from(angle));
+    let actual = rotate_arbitrary(src, f64::from(angle)).unwrap();
     assert_eq!(
         (actual.width, actual.height),
         (width, height),
@@ -229,20 +224,23 @@ fn arbitrary_rotation_small_oblique_angles() {
 }
 
 #[test]
-#[ignore = "既知の反例候補: 直角の三角関数の誤差により外接寸法や端の画素が変わる"]
 fn arbitrary_rotation_small_right_angles() {
     for w in 1..=4 {
         for h in 1..=4 {
             let src = image(w, h);
-            for angle in [0, 90, 180, 270] {
-                assert_arbitrary_angle(&src, angle);
+            for (angle, expected) in [
+                (90.0, rotate_90(&src)),
+                (180.0, rotate_180(&src)),
+                (270.0, rotate_270(&src)),
+                (-90.0, rotate_270(&src)),
+            ] {
+                assert_image(&rotate_arbitrary(&src, angle).unwrap(), &expected);
             }
         }
     }
 }
 
 #[test]
-#[ignore = "反例候補: 横長画像の回転で出力のバイト数が u32 の範囲を超える"]
 fn rotation_size_has_room_for_decoder_boundary() {
     let max_rgba_pixels = ::image::Limits::default().max_alloc.unwrap() / 4;
     let width = max_rgba_pixels as u32;
