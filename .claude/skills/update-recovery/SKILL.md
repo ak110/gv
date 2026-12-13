@@ -4,7 +4,7 @@ description: 生成された自己更新用バッチの実行ファイルの退�
 verifies:
   - src/updater.rs
   - src/updater/exhaustive.rs
-verified-digest: 37340776a617ef9cb44991bb76f4ce86ead1a6acf90f377a6f676edcef1e8285
+verified-digest: 9a5de68eaab477caa41f2200c890b1fbf243bd4003e444a402b1639f5ab371dd
 ---
 
 # 自己更新の復旧可能性
@@ -20,7 +20,6 @@ Windowsで次を実行する。Linuxではコンパイルまで行い、合否�
 
 ```powershell
 mise exec -- cargo test --locked updater::exhaustive::
-mise exec -- cargo test --locked updater::exhaustive:: -- --ignored
 ```
 
 初期状態では準備済み新版が作業領域にあり、配置先に有効な旧版がある。
@@ -29,9 +28,9 @@ mise exec -- cargo test --locked updater::exhaustive:: -- --ignored
 到達した状態を再訪しても探索し直さないため、同じ状態へ戻る再試行の回数に上限を設ける必要はない。
 各到達状態で中断した時に復旧できるかを確かめる。
 
-明示実行側では各中断点から同じバッチを先頭から1回再実行する。
-復旧できない状態は、実際の生成バッチを使ってWindows上でも確認する。
-退避直後に中断し、再実行で退避を削除した時点が反例候補である。
+モデルでは初回も各中断点からの1回の再実行も、終了待ちを終えた`wait_done`から探索する。
+以前の更新で残った退避は、起動中の実行ファイルがある時にバッチを生成する側で片付ける。
+バッチ自体は既存の退避を削除せず停止する。退避直後に中断した状態からの再実行は、Windowsの`cmd.exe`でも確かめる。
 ステージされた未配置新版は、配置済みの実行ファイルとして数えない。
 
 `cmd.exe`の構文・Windowsの原子性・電源断後の永続性はモデルの保証外である。

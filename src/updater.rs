@@ -194,7 +194,11 @@ fn generate_update_batch(
     pid: u32,
 ) -> Result<()> {
     let encoded = build_update_batch_bytes(batch_path, update_exe, target_exe, extra_files, pid)?;
-    std::fs::write(batch_path, encoded).context("バッチスクリプト書き込み失敗")
+    std::fs::write(batch_path, encoded).context("バッチスクリプト書き込み失敗")?;
+    if target_exe.is_file() {
+        cleanup_old_exe_at(target_exe);
+    }
+    Ok(())
 }
 
 fn build_update_batch_bytes(
@@ -248,7 +252,7 @@ goto wait_exit
 echo アプリケーション終了確認
 
 :rename
-if exist "{old}" del /f "{old}"
+if exist "{old}" goto backup_exists
 rename "{target}" "{old_name}"
 if %errorlevel% equ 0 goto rename_ok
 echo.
@@ -275,6 +279,11 @@ echo.
 echo 何かキーを押すとリトライします...
 pause >nul
 goto rename
+:backup_exists
+echo エラー: 退避ファイル "{old}" が残っているため更新を停止しました。
+echo 実行ファイルを確認し、起動できない場合は退避ファイルから "{target}" を復元してください。
+pause >nul
+exit /b 1
 :rollback_failed
 echo エラー: 元の実行ファイルを復元できませんでした。
 echo "{old}" を削除せず、アプリケーションを終了してから "{target}" へ戻してください。

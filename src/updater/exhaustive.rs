@@ -26,7 +26,7 @@ enum Op<'a> {
     Goto(&'a str),
     IfFailed(bool, &'a str),
     IfTargetExists(&'a str),
-    DeleteBackup,
+    IfBackupExists(&'a str),
     DeleteTarget,
     Backup,
     Install,
@@ -60,6 +60,8 @@ fn parse<'a>(batch: &'a str, extras: &[PathBuf]) -> (Vec<Op<'a>>, HashMap<&'a st
             Op::IfFailed(true, label)
         } else if let Some(label) = line.strip_prefix(r#"if exist "install/gv.exe" goto "#) {
             Op::IfTargetExists(label)
+        } else if let Some(label) = line.strip_prefix(r#"if exist "install/gv.exe.old" goto "#) {
+            Op::IfBackupExists(label)
         } else if let Some(index) = extras.iter().position(|path| {
             line == format!(
                 r#"copy /y "{}" "install/{}""#,
@@ -70,7 +72,6 @@ fn parse<'a>(batch: &'a str, extras: &[PathBuf]) -> (Vec<Op<'a>>, HashMap<&'a st
             Op::Copy(1 << index)
         } else {
             match line {
-                r#"if exist "install/gv.exe.old" del /f "install/gv.exe.old""# => Op::DeleteBackup,
                 r#"if exist "install/gv.exe" del /f "install/gv.exe""# => Op::DeleteTarget,
                 r#"rename "install/gv.exe" "gv.exe.old""# => Op::Backup,
                 r#"move /y "work/update.exe" "install/gv.exe""# => Op::Install,
@@ -171,19 +172,14 @@ fn explore(extra_count: usize, allow_restart: bool) -> (usize, Vec<(State, &'sta
                 }
             }
             Op::Halt => continue,
-            Op::DeleteBackup
-            | Op::DeleteTarget
-            | Op::Backup
-            | Op::Install
-            | Op::Restore
-            | Op::Copy(_) => {
+            Op::IfBackupExists(label) if state.backup != File::Absent => next.pc = labels[label],
+            Op::DeleteTarget | Op::Backup | Op::Install | Op::Restore | Op::Copy(_) => {
                 pending.push_back(State {
                     failed: true,
                     ..next
                 });
                 next.failed = false;
                 match code[state.pc] {
-                    Op::DeleteBackup => next.backup = File::Absent,
                     Op::DeleteTarget => next.target = File::Absent,
                     Op::Backup if state.target != File::Absent && state.backup == File::Absent => {
                         next.backup = state.target;
@@ -233,7 +229,6 @@ fn batch_retries_keep_recoverable_executable_and_finish_only_after_placement() {
 }
 
 #[test]
-#[ignore = "既知の反例候補: 再起動すると既存の退避実行ファイルを削除する"]
 fn batch_restart_preserves_recoverable_executable() {
     let outcomes = (1..=2)
         .map(|extra_count| {
@@ -357,7 +352,6 @@ fn preparation_failures_keep_installed_executable() {
 }
 
 #[test]
-#[ignore = "既知の反例候補: 退避直後の状態から cmd.exe を再実行すると退避を削除する"]
 fn batch_restart_preserves_recoverable_executable_in_cmd() {
     let root = crate::test_helpers::TempDir::new("bounded_update_restart");
     let work = root.join("work");
@@ -373,7 +367,7 @@ fn batch_restart_preserves_recoverable_executable_in_cmd() {
     let bytes = build_update_batch_bytes(&batch, &staged, &target, &[], u32::MAX).unwrap();
     let script = String::from_utf8(bytes)
         .unwrap()
-        .replace("pause >nul\r\ngoto rename\r\n", "exit /b 17\r\n")
+        .replace("pause >nul", "exit /b 17")
         .replace("start \"\" ", "rem start \"\" ");
     std::fs::write(&batch, script).unwrap();
     let result = std::process::Command::new("cmd.exe")
