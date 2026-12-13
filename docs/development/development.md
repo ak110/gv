@@ -108,7 +108,7 @@ Rustは`Cargo.lock`、ドキュメント用のpnpm依存は`pnpm-lock.yaml`、mi
 `master` 宛てのPRでは、追加・更新される依存の既知の脆弱性をGitHub ActionsのDependency Reviewで確認する。
 このチェックはマージ条件には加えない。導入後に公表される脆弱性は既存の定期監査で確認する。
 
-`Dependency Audit`ワークフローは、毎週月曜日の02:23 UTCにWindowsで実行する。
+`Dependency Audit`ワークフローは、毎週月曜日の02:23 UTC（日本時間では同日11:23）にWindowsで実行する。
 手動実行にも対応し、依存を更新しない期間（lockfileが変わらない期間）に公開された脆弱性を検出する。
 Rustは`cargo-deny --locked check advisories`、pnpmは開発依存を含む`pnpm audit`で監査する。
 Rustの監査が失敗してもpnpmの監査を続け、各監査の検出とツールの失敗をActionsの結果に残す。
