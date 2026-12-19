@@ -1,64 +1,52 @@
 # AGENTS.md: gv
 
-Windows用画像ビューアー（Rust製）。多形式対応と高速切り替えを軸にした単一ユーザー向けGUIアプリ。
-本プロジェクトは人間による開発作業がほぼ発生しないため、
-開発手順と注意点はAGENTS.md、コーディング規約は`.claude/rules/`配下、
-設計判断の根拠は`docs/development/architecture.md`に置く。
+gvは多形式対応と高速な画像切り替えを重視する、Rust製の単一ユーザー向けWindows画像ビューアーである。
+開発担当は画像の表示・保存や自己更新を壊さず、検証中もユーザーの作業を妨げないようにする。
 
-## 開発手順
+## 作業に応じた規範
 
-- rust, node, pnpmなどはmise経由で実行する
-- 普段使うのは`mise run format`（フォーマット + 軽量lint）と`mise run test`（全チェック実行）
-- リリースは`releaser patch`で実行する（minor・majorも同様）
-  - releaserは未コミット変更と既定ブランチを確認し、pushとCI完了待機を経てリリースする
-  - 導入元と初回の起動方法は[開発ガイドのリリース手順](docs/development/development.md#リリース手順)を参照する
-- コミット前の検証方法: `mise run test`
-  - 特定ファイルに限定する場合は `uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr run <path>` を使う
-  - 修正後の再実行時は`--commands=cargo-clippy,cargo-test`等で限定して実行する（最終検証はCIに委ねる前提）
-- `core.hooksPath`が設定済みなら、セットアップはフックとGitの設定を変更しない。コミット前に[初回セットアップ](docs/development/development.md#初回セットアップ)の手順に従ってprekも手動で実行する
+ユーザーが決めた目的・要件・選好と操作の認可を守り、その範囲で技術的な手段は担当が選ぶ。
+実装から読み取りにくい設計判断と不変条件は[アーキテクチャ](docs/development/architecture.md)で確かめる。
 
-## アーキテクチャの参照先
+- コード・設計・テスト・文書の作成と修正の前に`agent-basics:writing-standards`を起動する
+- レビューと指摘の採否判断の前に`agent-basics:review-standards`を起動する
 
-実装から読み取りにくい設計判断と不変条件は
-[docs/development/architecture.md](docs/development/architecture.md)を参照する。
+どちらも読込表が示す資料（Rustでは`references/rust.md`など）を読み、次の固有規約も適用する。
+agent-basicsの導入は[初回セットアップ](docs/development/development.md#初回セットアップ)を参照する。
 
-## 共通品質基準
+- `src/**/*.rs`の編集時は自動ロードされる[コーディング規約](.claude/rules/coding-standards.md)でロックpoison、TOMLの定義元、自然順比較、エラー処理を確かめる
+- `unsafe`ブロックを追加・変更した直後は必ず対象ファイルの絶対パスをサブエージェント`unsafe-reviewer`に渡してレビューを依頼する
+  - `unsafe`を含むファイルでもブロックの追加・変更がなければ通常どおりレビューする
+  - SAFETYコメントの粒度は[unsafe-reviewerの定義](.claude/agents/unsafe-reviewer.md)に従う
+- 画像の範囲抽出・反転・回転・拡縮の対象コードを変更したら、画素と寸法の境界を検証するため`image-transform-boundaries`を起動する
+- 自己更新の処理を変更したら、更新中断時の復旧を検証するため`update-recovery`を起動する
+  - Windowsバッチ生成の規約（CP932・UTF-8 BOM・chcp・goto構文）は`src/updater.rs`の`generate_update_batch`のdocコメントを参照する
 
-コード・設計・テスト・文書の作成と修正の前に`agent-basics:writing-standards`を起動する。
-レビューとレビュー指摘の採否の判断の前には`agent-basics:review-standards`を起動する。
-いずれも各スキルの読込表が示すreferences（Rustは`references/rust.md`など）を読む。
-本プロジェクト固有の規約（次節）と`unsafe-reviewer`の起動条件は、共通品質基準に加えて適用する。
-agent-basicsの導入は[開発ガイドの初回セットアップ](docs/development/development.md#初回セットアップ)を参照する。
+プロジェクトスキルの本文は`.claude/skills/<スキル名>/SKILL.md`にある。
 
-## コーディング規約
+## 開発と検証
 
-Rust実装の規約（ロックpoison・TOML SSOT・自然順比較・エラーハンドリング）は
-[.claude/rules/coding-standards.md](.claude/rules/coding-standards.md)に集約する。
-`.claude/rules/coding-standards.md`は`src/**/*.rs`編集時に自動ロードされる。
-Windowsバッチファイル生成の規約（CP932・UTF-8 BOM・chcp・goto構文）は
-`src/updater.rs`の`generate_update_batch`関数のdocコメントに記載する。
+環境間で検証条件をそろえるため、Rust・Node.js・pnpmなどはmise経由で実行し、`mise.toml`のタスクを使う。
 
-## サブエージェント・スキル連携
+- Linux（Debian/Ubuntu）では最初に`mise run setup-linux`を実行する
+  - Git管理外の`.mise.local.toml`にcargo-xwinの設定が入り、`mise run build`と`mise run test`でWindows向けにコンパイルできる
+  - 成果物は`target/x86_64-pc-windows-msvc/`に出力される
+  - `--cfg gv_no_rar`でRAR展開がビルド・clippy・テストのコンパイルから外れるため、RARを含むテストの合否はWindows CIで判定する
+- 整形と軽量lintには`mise run format`、コミット前の全チェックには`mise run test`を使う
+  - 特定ファイルの検証には`uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr run <path>`を使う
+  - 修正後の再実行は`--commands=cargo-clippy,cargo-test`などで対象を絞り、最終検証はCIに委ねる
+- pre-commitには`mise exec -- prek`を使う
+  - `core.hooksPath`が設定済みならセットアップは既存のフックとGit設定を保持するため、コミット前に[初回セットアップ](docs/development/development.md#初回セットアップ)に従ってprekも手動で実行する
 
-`unsafe`ブロックを新規追加・変更した直後は、必ずサブエージェント`unsafe-reviewer`へ
-対象ファイルの絶対パスを渡してレビューを依頼する。
-既存の`unsafe`を含むファイルを編集しても、`unsafe`部分そのものに変更がなければ対象外。
+## Windowsテストの実行場所
 
-SAFETYコメントの粒度判定基準は[.claude/agents/unsafe-reviewer.md](.claude/agents/unsafe-reviewer.md)をSSOTとする。
+ウィンドウの開閉でユーザーの作業を妨げないよう、対話中の端末ではWindowsテスト全体を通常の検証に必要な回数だけ実行する。
+非表示でも実際のWin32ウィンドウとDirect2D資源を作成・破棄するテストがある（`src/app/test_support.rs`の`TestApp`、`src/test_helpers.rs`の`HiddenWindow`を使う`src/render/d2d_renderer.rs`のテストなど）。
+Win32、Direct2D、Shell UIなど対話デスクトップの資源を使うテストを追加した場合も同じ条件を適用する。
+再現率の測定などの反復実行は一部のテストでも、pushの認可を得た範囲で一時ブランチをpushしてWindows CIで行う。
+Linuxの`mise run test`はテストのコンパイルまでなので、この回数制限の対象外とする。
 
-## 注意点
+## リリース
 
-- Linux（Debian/Ubuntu）では最初に`mise run setup-linux`を実行する。
-  cargo-xwinによるWindowsターゲット（x86_64-pc-windows-msvc）のクロスビルド環境がGit管理外の`.mise.local.toml`へ設定される。
-  以後は`mise run test`・`mise run build`をWindowsと同じ手順で使える
-  - LinuxビルドはRAR展開を除外する（`--cfg gv_no_rar`）。RAR関連のコードはLinuxのclippyとテストのコンパイルの対象外になる
-  - Linuxの`cargo test`はテストのコンパイルまでとし、テストの実行はWindows CIが担う
-  - 成果物は`target/x86_64-pc-windows-msvc/`配下へ出力される
-- Makefileではなく`mise.toml`のタスクを使用する。pre-commitフレームワークは`mise exec -- prek`で呼び出す
-- Windowsの通常テストには、表示しない実Win32ウィンドウとDirect2D資源を作成・破棄するテストが含まれる。
-  `src/app/test_support.rs`の`TestApp`を使うapp層のテストと、`src/test_helpers.rs`の`HiddenWindow`を使う`src/render/d2d_renderer.rs`のテストが該当する。
-  反復中に画面上でウィンドウが開閉し、作業を妨げたため、Windowsのテスト全体に次の制約を適用する
-  - 対話中のユーザー端末では、Windowsのテストを通常の検証に必要な回数だけ実行する
-  - 再現率の測定などの反復実行は、対象を一部のテストに限定する場合も、一時branchをpushしてWindows CIで行う
-  - Win32ウィンドウ、Direct2D、Shell UIなど対話デスクトップのOS・UI資源を生成するテストを追加した場合も同じ扱いとする
-  - Linuxの`mise run test`はテストのコンパイルまでであり、この制約の対象外である
+未コミット変更や公開先の取り違えを防ぐため、リリースの認可があるときは[リリース手順](docs/development/development.md#リリース手順)で導入元と初回の起動方法を確かめ、`releaser patch`（minor・majorも同様）を使う。
+releaserは未コミット変更と既定ブランチを確認し、pushとCI完了待機を経てリリースする。
