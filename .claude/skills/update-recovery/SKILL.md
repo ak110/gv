@@ -47,5 +47,5 @@ Win32や`cmd.exe`の実挙動は`src/updater.rs`の結合テストと比較す�
 試験を実行して結果を確認した後にだけ、次のコマンドで追従記録を更新する。
 
 ```shell
-uvx --exclude-newer-package pyfltr=false pyfltr verification-sync --update .claude/skills/update-recovery/SKILL.md
+uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr verification-sync --update .claude/skills/update-recovery/SKILL.md
 ```

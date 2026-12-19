@@ -43,5 +43,5 @@ mise exec -- cargo test --locked filter::transform::exhaustive::
 試験を実行して結果を確認した後にだけ、次のコマンドで追従記録を更新する。
 
 ```shell
-uvx --exclude-newer-package pyfltr=false pyfltr verification-sync --update .claude/skills/image-transform-boundaries/SKILL.md
+uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr verification-sync --update .claude/skills/image-transform-boundaries/SKILL.md
 ```

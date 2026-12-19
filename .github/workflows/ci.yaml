@@ -48,7 +48,7 @@ jobs:
       - name: advisory DB の CRLF 変換を防止
         run: git config --global core.autocrlf false
       # pyfltrの推奨ガイドから意図して外れる指定。グローバルuv設定の`exclude-newer`があっても
-      # 公開直後のpyfltrを使うため、コマンドラインでpyfltrだけを公開待機から外す。
+      # 公開直後のpyfltrを使うため、コマンドラインで配布名のpyfltr2だけを公開待機から外す。
       - shell: bash
         env:
           SCOPE: ${{ steps.scope.outputs.scope }}
@@ -57,4 +57,4 @@ jobs:
           set -euo pipefail
           args=()
           if [ "$SCOPE" = docs ]; then args=(--changed-since="$BASE_SHA"); fi
-          uvx --exclude-newer-package pyfltr=false pyfltr ci --output-format=github-annotations "${args[@]}"
+          uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr ci --output-format=github-annotations "${args[@]}"

@@ -32,8 +32,8 @@ repos:
       - id: pyfltr
         name: pyfltr
         # pyfltrの推奨ガイドから意図して外れる指定。グローバルuv設定の`exclude-newer`があっても
-        # 公開直後のpyfltrを使うため、コマンドラインでpyfltrだけを公開待機から外す。
-        entry: uvx --exclude-newer-package pyfltr=false pyfltr fast
+        # 公開直後のpyfltrを使うため、コマンドラインで配布名のpyfltr2だけを公開待機から外す。
+        entry: uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr fast
         types_or: [rust, python, markdown, toml, yaml, javascript, ts]
         require_serial: true
         language: system

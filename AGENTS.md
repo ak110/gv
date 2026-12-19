@@ -13,7 +13,7 @@ Windows用画像ビューアー（Rust製）。多形式対応と高速切り替
   - releaserは未コミット変更と既定ブランチを確認し、pushとCI完了待機を経てリリースする
   - 導入元と初回の起動方法は[開発ガイドのリリース手順](docs/development/development.md#リリース手順)を参照する
 - コミット前の検証方法: `mise run test`
-  - 特定ファイルに限定する場合は `uvx --exclude-newer-package pyfltr=false pyfltr run <path>` を使う
+  - 特定ファイルに限定する場合は `uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr run <path>` を使う
   - 修正後の再実行時は`--commands=cargo-clippy,cargo-test`等で限定して実行する（最終検証はCIに委ねる前提）
 - `core.hooksPath`が設定済みなら、セットアップはフックとGitの設定を変更しない。コミット前に[初回セットアップ](docs/development/development.md#初回セットアップ)の手順に従ってprekも手動で実行する
 
