@@ -34,6 +34,8 @@ use windows::core::{IUnknown, Interface as _};
 use crate::image::DecodedImage;
 
 const DPI_SCALE: f64 = 1.5625;
+/// 描画先・読み取り用テクスチャとCPUバッファの画素データを各64MiB、合計192MiB以内にする。 (pyfltr: allow-comment)
+const MAX_RENDER_SIDE: f64 = 4096.0;
 
 pub fn get_pdf_page_count(pdf_path: &Path) -> Result<u32> {
     let clean_path = crate::util::strip_extended_length_prefix(pdf_path);
@@ -82,10 +84,24 @@ pub fn render_pdf_page(pdf_path: &Path, page_index: u32) -> Result<DecodedImage>
     let page = doc.GetPage(page_index).context("ページ取得失敗")?;
     let size = page.Size().context("ページサイズ取得失敗")?;
 
-    let render_width = (size.Width as f64 * DPI_SCALE) as u32;
-    let render_height = (size.Height as f64 * DPI_SCALE) as u32;
+    let (width, height) = render_dimensions(size.Width, size.Height)?;
+    render_page_to_rgba(&page, width, height)
+}
 
-    render_page_to_rgba(&page, render_width.max(1), render_height.max(1))
+fn render_dimensions(width: f32, height: f32) -> Result<(u32, u32)> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        bail!("PDFのページサイズが不正です。PDFの作成元でページ設定を確認してください");
+    }
+
+    let width = f64::from(width) * DPI_SCALE;
+    let height = f64::from(height) * DPI_SCALE;
+    let longest = width.max(height);
+    if longest < MAX_RENDER_SIDE + 1.0 {
+        return Ok(((width as u32).max(1), (height as u32).max(1)));
+    }
+
+    let scaled = |side: f64| (side / longest * MAX_RENDER_SIDE).round().max(1.0) as u32;
+    Ok((scaled(width), scaled(height)))
 }
 
 fn create_d3d_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
@@ -184,7 +200,11 @@ fn render_page_to_rgba(page: &PdfPage, width: u32, height: u32) -> Result<Decode
         .context("描画結果の読み取り失敗")?;
     let _mapping = MappedTexture(&context, &staging);
     let row_bytes = width as usize * 4;
-    let mut data = Vec::with_capacity(row_bytes * height as usize);
+    let mut data = Vec::new();
+    data.try_reserve_exact(row_bytes * height as usize)
+        .context(
+            "PDFの描画結果を保存するメモリを確保できません。他のアプリを閉じて再度開いてください",
+        )?;
     for y in 0..height as usize {
         // SAFETY: Mapが成功したため、pDataはUnmapまで有効で、各行はRowPitchバイト間隔に並ぶ。
         // RowPitchは1行の画素のバイト数（width * 4）以上であり、y < heightの行の先頭から
@@ -228,4 +248,35 @@ pub fn render_pdf_page_safe(pdf_path: &Path, page_index: u32) -> Result<DecodedI
     })
     .join()
     .map_err(|_| anyhow::anyhow!("PDFスレッドがパニック"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_dimensions;
+
+    #[test]
+    fn ordinary_pages_keep_truncated_dimensions() {
+        assert_eq!(render_dimensions(816.0, 1055.0).unwrap(), (1275, 1648));
+        assert_eq!(render_dimensions(2622.0, 100.0).unwrap(), (4096, 156));
+        assert_eq!(render_dimensions(0.1, 0.1).unwrap(), (1, 1));
+    }
+
+    #[test]
+    fn oversized_pages_fit_without_clipping() {
+        assert_eq!(render_dimensions(19200.0, 19200.0).unwrap(), (4096, 4096));
+        assert_eq!(render_dimensions(9600.0, 19200.0).unwrap(), (2048, 4096));
+        assert_eq!(
+            render_dimensions(f32::MAX, f32::MAX / 4.0).unwrap(),
+            (4096, 1024)
+        );
+        assert_eq!(render_dimensions(1.0, f32::MAX).unwrap(), (1, 4096));
+    }
+
+    #[test]
+    fn invalid_page_dimensions_are_rejected() {
+        for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(render_dimensions(invalid, 1.0).is_err());
+            assert!(render_dimensions(1.0, invalid).is_err());
+        }
+    }
 }
