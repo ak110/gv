@@ -268,38 +268,14 @@ impl Document {
         self.reset_document_state();
 
         let errors = self.process_and_integrate_containers(paths);
-
-        if self.file_list.len() == 0 {
-            if errors.is_empty() {
-                anyhow::bail!("コンテナ内に画像ファイルが存在しない");
-            }
-            anyhow::bail!("全てのコンテナの読み込みに失敗:\n{}", errors.join("\n"));
-        }
-        if !errors.is_empty() {
-            let notice = ErrorNotice::new(
-                format!("{}件のコンテナを開けませんでした", errors.len()),
-                PARTIAL_OPEN_ACTION,
-            )
-            .with_detail(errors.join(" / "));
-            let _ = self.event_sender.send(DocumentEvent::Error(notice));
-        }
-
-        self.file_list.sort_current();
-
-        if self.file_list.len() > 0 {
-            self.file_list.navigate_first();
-        }
-        let _ = self.event_sender.send(DocumentEvent::FileListChanged);
-
-        self.start_background_expansion();
-
-        self.load_current();
-        Ok(())
+        self.finish_open(
+            errors,
+            "コンテナ内に画像ファイルが存在しない",
+            "全てのコンテナの読み込みに失敗",
+        )
     }
 
     pub fn open_multiple(&mut self, paths: &[PathBuf]) -> Result<()> {
-        self.reset_document_state();
-
         let mut canonical_inputs: Vec<PathBuf> = Vec::new();
         for raw in paths {
             if let Ok(meta) = std::fs::symlink_metadata(raw)
@@ -324,6 +300,8 @@ impl Document {
         }
 
         sort_paths_natural(&mut filtered_inputs);
+
+        self.reset_document_state();
 
         let mut toplevel_containers: Vec<PathBuf> = Vec::new();
         let mut folder_containers: Vec<PathBuf> = Vec::new();
@@ -389,12 +367,20 @@ impl Document {
         containers.extend(folder_containers);
 
         let errors = self.process_and_integrate_containers(&containers);
+        self.finish_open(errors, "画像ファイルが存在しない", "読み込みに失敗")
+    }
 
+    fn finish_open(
+        &mut self,
+        errors: Vec<String>,
+        empty_message: &str,
+        all_failed_message: &str,
+    ) -> Result<()> {
         if self.file_list.len() == 0 {
             if errors.is_empty() {
-                anyhow::bail!("画像ファイルが存在しない");
+                anyhow::bail!("{empty_message}");
             }
-            anyhow::bail!("読み込みに失敗:\n{}", errors.join("\n"));
+            anyhow::bail!("{all_failed_message}:\n{}", errors.join("\n"));
         }
         if !errors.is_empty() {
             let notice = ErrorNotice::new(
@@ -1676,6 +1662,29 @@ mod tests {
 
         drop(doc);
         drop(zip_doc);
+    }
+    #[test]
+    fn open_multiple_with_missing_path_keeps_current_list() {
+        let dir = setup_test_dir("open_multiple_missing", 2);
+        let image = dir.join("image_001.png");
+        let (mut doc, _rx) = test_document();
+        doc.open(&image).unwrap();
+        doc.apply_edit(crate::image::DecodedImage {
+            data: vec![0, 0, 0, 255],
+            width: 1,
+            height: 1,
+        });
+        let len = doc.file_list().len();
+        let current = doc.current_path().map(Path::to_path_buf);
+        assert_eq!(len, 2);
+
+        let result = doc.open_multiple(&[dir.join("image_000.png"), dir.join("missing.png")]);
+
+        assert!(result.is_err());
+        assert_eq!(doc.file_list().len(), len);
+        assert_eq!(doc.current_path().map(Path::to_path_buf), current);
+        assert!(doc.current_image().is_some());
+        assert!(doc.has_unsaved_edit());
     }
     #[test]
     fn new_list_entrances_cancel_old_expansion_and_edit() {
