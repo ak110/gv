@@ -32,7 +32,80 @@ struct Header {
     bit_count: u16,
     compression: u32,
     colors_used: u32,
-    alpha_mask: u32,
+    channels: Channels,
+}
+
+/// 32bitの画素の中で、各色とアルファが入るバイトの位置。 (pyfltr: allow-comment)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Channels {
+    red: usize,
+    green: usize,
+    blue: usize,
+    /// ヘッダーのアルファマスクが示す位置。宣言がなければ`None`。 (pyfltr: allow-comment)
+    alpha: Option<usize>,
+    /// 色に使われない残りの1バイト。アルファを宣言しないDIBで方針に応じて使う。 (pyfltr: allow-comment)
+    spare: usize,
+}
+
+impl Channels {
+    const BGRA: Self = Self {
+        red: 2,
+        green: 1,
+        blue: 0,
+        alpha: None,
+        spare: 3,
+    };
+
+    /// BITMAPINFOHEADERのビットフィールドはヘッダーの直後に置かれ、V2以降はヘッダー内の40バイト目から置かれる。 (pyfltr: allow-comment)
+    /// V4以降はBI_RGBでもアルファマスクを持つ。 (pyfltr: allow-comment)
+    fn parse(info: &[u8], size: usize, compression: u32) -> Result<Self> {
+        let read_mask = |index: usize| {
+            let offset = INFO_HEADER_SIZE + index * 4;
+            info.get(offset..offset + 4)
+                .map(|_| read_u32(info, offset))
+                .context("DIBのビットマスクが受け取ったデータの外にある")
+        };
+        let has_alpha_mask = compression == BI_ALPHABITFIELDS
+            || (compression != BI_RGB && size >= ALPHA_MASK_OFFSET + 4)
+            || size >= V4_HEADER_SIZE;
+        let alpha_mask = if has_alpha_mask { read_mask(3)? } else { 0 };
+        let mut channels = if compression == BI_RGB {
+            Self::BGRA
+        } else {
+            let red = mask_byte(read_mask(0)?)?;
+            let green = mask_byte(read_mask(1)?)?;
+            let blue = mask_byte(read_mask(2)?)?;
+            if red == green || green == blue || red == blue {
+                bail!("DIBの色のビットマスクが重なっている");
+            }
+            Self {
+                red,
+                green,
+                blue,
+                alpha: None,
+                spare: 6 - red - green - blue,
+            }
+        };
+        if alpha_mask != 0 {
+            let alpha = mask_byte(alpha_mask)?;
+            if alpha != channels.spare {
+                bail!("DIBのアルファのビットマスクが色と重なっている");
+            }
+            channels.alpha = Some(alpha);
+        }
+        Ok(channels)
+    }
+}
+
+/// 1バイト単位にそろったマスクだけを扱う。それ以外の配置は未対応としてエラーにする。 (pyfltr: allow-comment)
+fn mask_byte(mask: u32) -> Result<usize> {
+    match mask {
+        0x0000_00FF => Ok(0),
+        0x0000_FF00 => Ok(1),
+        0x00FF_0000 => Ok(2),
+        0xFF00_0000 => Ok(3),
+        _ => bail!("未対応のDIBのビットマスク: {mask:#010x}"),
+    }
 }
 
 impl Header {
@@ -66,10 +139,10 @@ impl Header {
         if bit_count <= 8 && colors_used > 1 << bit_count {
             bail!("DIBの色テーブルの数が不正: {colors_used} (ビット深度{bit_count})");
         }
-        let alpha_mask = if size >= V4_HEADER_SIZE {
-            read_u32(info, ALPHA_MASK_OFFSET)
+        let channels = if bit_count == 32 {
+            Channels::parse(info, size, compression)?
         } else {
-            0
+            Channels::BGRA
         };
         Ok(Self {
             size,
@@ -79,7 +152,7 @@ impl Header {
             bit_count,
             compression,
             colors_used,
-            alpha_mask,
+            channels,
         })
     }
 
@@ -101,14 +174,6 @@ impl Header {
             1 << self.bit_count
         } else {
             self.colors_used as usize
-        }
-    }
-
-    fn declares_alpha(&self) -> bool {
-        if self.size == INFO_HEADER_SIZE {
-            self.compression == BI_ALPHABITFIELDS
-        } else {
-            self.alpha_mask != 0
         }
     }
 
@@ -204,8 +269,13 @@ fn convert(
     rgba.resize(output_len, 0);
     let bits = &bits[..required as usize];
 
-    let use_alpha = header.bit_count == 32
-        && (header.declares_alpha() || undeclared == UndeclaredAlpha::FourthByte);
+    let channels = header.channels;
+    // アルファを宣言しないDIBで残りの1バイトを使う時だけ、すべて0なら予約領域とみなして不透明にする。 (pyfltr: allow-comment)
+    // ヘッダーがアルファを宣言したDIBは、すべて0でも完全な透明として扱う。 (pyfltr: allow-comment)
+    let alpha_byte = channels.alpha.or(match undeclared {
+        UndeclaredAlpha::FourthByte => Some(channels.spare),
+        UndeclaredAlpha::Opaque => None,
+    });
     let mut has_visible_alpha = false;
     for (y, dst_row) in rgba.chunks_exact_mut(width * 4).enumerate() {
         let src_y = if header.top_down { y } else { height - 1 - y };
@@ -214,10 +284,11 @@ fn convert(
             let (rgb, alpha) = match header.bit_count {
                 32 => {
                     let src = &src_row[x * 4..x * 4 + 4];
-                    has_visible_alpha |= src[3] != 0;
+                    let alpha = alpha_byte.map_or(255, |index| src[index]);
+                    has_visible_alpha |= alpha != 0;
                     (
-                        [src[2], src[1], src[0]],
-                        if use_alpha { src[3] } else { 255 },
+                        [src[channels.red], src[channels.green], src[channels.blue]],
+                        alpha,
                     )
                 }
                 24 => {
@@ -239,8 +310,7 @@ fn convert(
             dst[3] = alpha;
         }
     }
-    // アルファを使うと宣言しながら4バイト目がすべて0のDIBは、透明な画像ではなく不透明として扱う。 (pyfltr: allow-comment)
-    if use_alpha && !has_visible_alpha {
+    if channels.alpha.is_none() && alpha_byte.is_some() && !has_visible_alpha {
         for pixel in rgba.chunks_exact_mut(4) {
             pixel[3] = 255;
         }
@@ -365,10 +435,19 @@ mod tests {
         let image = packed_dib_to_rgba(&packed, UndeclaredAlpha::Opaque).unwrap();
         assert_eq!(image.data, [255, 0, 0, 128, 0, 255, 0, 255]);
 
-        let mut packed = v5_bitfields(0xFF00_0000);
-        packed.extend_from_slice(&bits32(0, 0));
+        // アルファを宣言した完全な透明は、どちらの方針でも透明のまま保つ。 (pyfltr: allow-comment)
+        for undeclared in [UndeclaredAlpha::Opaque, UndeclaredAlpha::FourthByte] {
+            let mut packed = v5_bitfields(0xFF00_0000);
+            packed.extend_from_slice(&bits32(0, 0));
+            let image = packed_dib_to_rgba(&packed, undeclared).unwrap();
+            assert_eq!(image.data, [255, 0, 0, 0, 0, 255, 0, 0]);
+        }
+
+        let mut packed = header(124, 1, 2, 32, BI_RGB);
+        packed[52..56].copy_from_slice(&0xFF00_0000u32.to_le_bytes());
+        packed.extend_from_slice(&bits32(128, 64));
         let image = packed_dib_to_rgba(&packed, UndeclaredAlpha::Opaque).unwrap();
-        assert_eq!(image.data, [255, 0, 0, 255, 0, 255, 0, 255]);
+        assert_eq!((image.data[3], image.data[7]), (128, 64));
 
         let mut packed = v5_bitfields(0);
         packed.extend_from_slice(&bits32(128, 64));
@@ -377,12 +456,59 @@ mod tests {
     }
 
     #[test]
+    fn bitfields_follow_mask_positions() {
+        // 赤と青のマスクを入れ替え、アルファを先頭バイトに置いたDIB。 (pyfltr: allow-comment)
+        let mut packed = v5_bitfields(0x0000_00FF);
+        packed[40..44].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
+        packed[44..48].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
+        packed[48..52].copy_from_slice(&0xFF00_0000u32.to_le_bytes());
+        // 画素のバイト順は(アルファ, 赤, 緑, 青)。下段が不透明な緑、上段が半透明の赤。 (pyfltr: allow-comment)
+        packed.extend_from_slice(&[255, 0, 255, 0, 128, 255, 0, 0]);
+        let image = packed_dib_to_rgba(&packed, UndeclaredAlpha::Opaque).unwrap();
+        assert_eq!(image.data, [255, 0, 0, 128, 0, 255, 0, 255]);
+
+        let mut packed = header(40, 1, 1, 32, BI_BITFIELDS);
+        for mask in [0x0000_00FFu32, 0x0000_FF00, 0x00FF_0000] {
+            packed.extend_from_slice(&mask.to_le_bytes());
+        }
+        packed.extend_from_slice(&[255, 0, 0, 7]);
+        let image = packed_dib_to_rgba(&packed, UndeclaredAlpha::Opaque).unwrap();
+        assert_eq!(image.data, [255, 0, 0, 255]);
+        let image = packed_dib_to_rgba(&packed, UndeclaredAlpha::FourthByte).unwrap();
+        assert_eq!(image.data, [255, 0, 0, 7]);
+    }
+
+    #[test]
+    fn rejects_unsupported_or_overlapping_masks() {
+        for masks in [
+            [0x7C00u32, 0x03E0, 0x001F, 0],
+            [0x00FF_0000, 0x00FF_0000, 0x0000_00FF, 0],
+            [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0x0000_00FF],
+        ] {
+            let mut packed = header(40, 1, 1, 32, BI_ALPHABITFIELDS);
+            for mask in masks {
+                packed.extend_from_slice(&mask.to_le_bytes());
+            }
+            packed.extend_from_slice(&[0; 4]);
+            assert!(
+                packed_dib_to_rgba(&packed, UndeclaredAlpha::Opaque).is_err(),
+                "{masks:x?}"
+            );
+        }
+        let info = header(40, 1, 1, 32, BI_BITFIELDS);
+        assert!(dib_to_rgba(&info, &[0; 4], UndeclaredAlpha::Opaque).is_err());
+    }
+
+    #[test]
     fn packed_pixel_offset_follows_masks_and_color_table() {
+        let standard = [0x00FF_0000u32, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000];
         for (compression, masks, declared) in
-            [(BI_BITFIELDS, 12, false), (BI_ALPHABITFIELDS, 16, true)]
+            [(BI_BITFIELDS, 3, false), (BI_ALPHABITFIELDS, 4, true)]
         {
             let mut packed = header(40, 1, 2, 32, compression);
-            packed.extend(std::iter::repeat_n(0xEE, masks));
+            for mask in &standard[..masks] {
+                packed.extend_from_slice(&mask.to_le_bytes());
+            }
             packed.extend_from_slice(&bits32(128, 64));
             let image = packed_dib_to_rgba(&packed, UndeclaredAlpha::Opaque).unwrap();
             assert_eq!(&image.data[..3], [255, 0, 0]);
