@@ -62,8 +62,8 @@ pub fn create_paste_file(root: &Path) -> io::Result<(PathBuf, File)> {
     }
 }
 
-/// 更新の作業フォルダは作成したgvの終了後に更新用バッチが使い、最後にバッチ自身が削除する。
-/// バッチの`pause`中や新しいgvの起動直後に消さないよう、作成したプロセスの生死でなく古さで判定する。
+/// 更新の作業フォルダは作成したgvの終了後に更新用バッチが使い、最後にバッチ自身が削除する。 (pyfltr: allow-comment)
+/// バッチの`pause`中や新しいgvの起動直後に消さないよう、作成したプロセスの生死でなく古さで判定する。 (pyfltr: allow-comment)
 const UPDATE_DIR_RETENTION: Duration = Duration::from_hours(24);
 
 pub fn cleanup_orphaned_temp_dirs() {
@@ -109,7 +109,7 @@ fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool, now: Sys
     }
 }
 
-/// 更新時刻を読めない場合は使用中の可能性を残して古くないとみなす。
+/// 更新時刻を読めない場合は使用中の可能性を残して古くないとみなす。 (pyfltr: allow-comment)
 fn is_older_than(entry: &std::fs::DirEntry, now: SystemTime, age: Duration) -> bool {
     entry
         .metadata()

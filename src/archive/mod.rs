@@ -13,7 +13,7 @@ use anyhow::{Context as _, Result, bail};
 
 use crate::extension_registry::ExtensionRegistry;
 
-/// 高圧縮のアーカイブでメモリやディスクを使い切らないよう、1エントリの展開後の大きさをこの値までに限る。
+/// 高圧縮のアーカイブでメモリやディスクを使い尽くさないよう、1エントリの展開後の大きさをこの値までに限る。 (pyfltr: allow-comment)
 pub(crate) const MAX_ENTRY_SIZE: u64 = 1 << 30;
 
 /// サイズ欄は検証されない記載値のため、壊れたアーカイブの巨大な値で確保に失敗して異常終了しないよう事前確保だけを抑える。 (pyfltr: allow-comment)

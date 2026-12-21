@@ -82,10 +82,10 @@ pub(super) fn process_single_container(
 
 const DRIVE_FIXED: u32 = 3;
 
-/// memmap2はマップ中のファイルがプロセス内外で書き換わることを未定義動作とし、
-/// ネットワーク・リムーバブルドライブでは切断後のページ読込が`EXCEPTION_IN_PAGE_ERROR`で異常終了しうる。
-/// そのためローカル固定ドライブ上のファイルを、他プロセスの書込を拒否する共有モードで開けた時だけマップし、
-/// それ以外は呼び出し側が全体を読み込む。
+/// memmap2はマップ中のファイルがプロセス内外で書き換わることを未定義動作とし、 (pyfltr: allow-comment)
+/// ネットワーク・リムーバブルドライブでは切断後のページ読込が`EXCEPTION_IN_PAGE_ERROR`で異常終了しうる。 (pyfltr: allow-comment)
+/// そのためローカル固定ドライブ上のファイルを、他プロセスの書込を拒否する共有モードで開けた時だけマップし、 (pyfltr: allow-comment)
+/// それ以外は呼び出し側が全体を読み込む。 (pyfltr: allow-comment)
 fn map_local_archive(path: &Path) -> Option<(memmap2::Mmap, File)> {
     if !is_on_fixed_drive(path) {
         return None;

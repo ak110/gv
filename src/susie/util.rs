@@ -89,8 +89,8 @@ where
     result
 }
 
-/// プラグインが`LocalAlloc`で確保して返したメモリを、`LocalSize`が示す範囲のバイト列として読む。
-/// 範囲の外を読まないよう、ヘッダーなどが宣言する長さはこのバイト列の長さと比べてから使う。
+/// プラグインが`LocalAlloc`で確保して返したメモリを、`LocalSize`が示す範囲のバイト列として読む。 (pyfltr: allow-comment)
+/// 範囲の外を読まないよう、ヘッダーなどが宣言する長さはこのバイト列の長さと比べてから使う。 (pyfltr: allow-comment)
 pub fn with_local_bytes<R>(handle: HLOCAL, f: impl FnOnce(&[u8]) -> R) -> Result<R> {
     // SAFETY: LocalSizeはハンドルだけを受け取り、無効なハンドルには0を返す。 (pyfltr: allow-comment)
     let size = unsafe { LocalSize(handle) };
