@@ -35,13 +35,32 @@ pub struct SusiePlugin {
 // Sync は実装せず、必ず Mutex 経由でアクセスすること。
 unsafe impl Send for SusiePlugin {}
 
+const IS_SUPPORTED_HEADER_SIZE: usize = 2048;
+
+/// プラグインは長さを受け取らず先頭2KBまで読むため、仕様どおり短いデータは0で埋めて渡す。 (pyfltr: allow-comment)
+fn padded_header(data: &[u8]) -> [u8; IS_SUPPORTED_HEADER_SIZE] {
+    let mut header = [0u8; IS_SUPPORTED_HEADER_SIZE];
+    let len = data.len().min(IS_SUPPORTED_HEADER_SIZE);
+    header[..len].copy_from_slice(&data[..len]);
+    header
+}
+
 impl SusiePlugin {
     pub fn try_load(path: &Path) -> Result<Self> {
-        // SAFETY: Library::new はネイティブコード (Susie プラグイン DLL) を読み込む。
+        // 依存DLLをカレントディレクトリやPATHから読まないよう検索先を限る。DLL_LOAD_DIRは絶対パスを要求する。 (pyfltr: allow-comment)
+        let path = &std::path::absolute(path)
+            .with_context(|| format!("プラグインのパスを解決できない: {}", path.display()))?;
+        // SAFETY: load_with_flags はネイティブコード (Susie プラグイン DLL) を読み込む。
         // ロード自体は OS のローダ任せで、副作用 (DllMain 実行) があるが、Susie 規約に
         // 準拠した DLL であることを前提とする。失敗時は Err を返してリソースは即解放される。
-        let lib = unsafe {
-            Library::new(path).with_context(|| format!("DLLロード失敗: {}", path.display()))?
+        let lib: Library = unsafe {
+            libloading::os::windows::Library::load_with_flags(
+                path,
+                libloading::os::windows::LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+                    | libloading::os::windows::LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+            .with_context(|| format!("DLLロード失敗: {}", path.display()))?
+            .into()
         };
 
         // SAFETY (以下の `lib.get::<Fn>` 系すべてに共通):
@@ -101,7 +120,7 @@ impl SusiePlugin {
 
         Ok(Self {
             plugin_type,
-            path: path.to_path_buf(),
+            path: path.clone(),
             get_plugin_info,
             is_supported,
             get_picture,
@@ -149,7 +168,9 @@ impl SusiePlugin {
 
     pub fn is_supported(&self, filename: &str, data_header: &[u8]) -> bool {
         let ansi_filename = to_ansi(filename);
-        let result = unsafe { (self.is_supported)(ansi_filename.as_ptr(), data_header.as_ptr()) };
+        let header = padded_header(data_header);
+        // SAFETY: NUL終端のansi_filenameと仕様の2KBを持つheaderは呼び出しの間生存し、プラグインは読むだけである。 (pyfltr: allow-comment)
+        let result = unsafe { (self.is_supported)(ansi_filename.as_ptr(), header.as_ptr()) };
         result != 0
     }
 
@@ -293,3 +314,22 @@ impl SusiePlugin {
 }
 
 pub type SharedPlugin = Arc<Mutex<SusiePlugin>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padded_header_fills_short_data_with_zero() {
+        let header = padded_header(b"abc");
+        assert_eq!(&header[..3], b"abc");
+        assert!(header[3..].iter().all(|&b| b == 0));
+        assert!(padded_header(&[]).iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn padded_header_truncates_long_data() {
+        let data: Vec<u8> = (0..4096u32).map(|i| i as u8).collect();
+        assert_eq!(padded_header(&data)[..], data[..IS_SUPPORTED_HEADER_SIZE]);
+    }
+}
