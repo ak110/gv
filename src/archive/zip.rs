@@ -5,15 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 
-use super::{ArchiveHandler, extract_filename};
+use super::{ArchiveHandler, extract_filename, read_entry_limited};
 use crate::extension_registry::ExtensionRegistry;
-
-/// サイズ欄は検証されない記載値のため、壊れたZIPの巨大な値で確保に失敗して異常終了しないよう事前確保だけを抑える。 (pyfltr: allow-comment)
-const MAX_INITIAL_CAPACITY: u64 = 64 * 1024 * 1024;
-
-fn initial_capacity(declared_size: u64) -> usize {
-    usize::try_from(declared_size.min(MAX_INITIAL_CAPACITY)).unwrap_or(0)
-}
 
 pub(super) const EXTENSIONS: &[&str] = &[".zip", ".cbz"];
 
@@ -40,13 +33,14 @@ impl ZipHandler {
     pub fn read_entry_from_buffer_at(buffer: &[u8], index: u32) -> Result<Vec<u8>> {
         let cursor = std::io::Cursor::new(buffer);
         let mut archive = zip::ZipArchive::new(cursor).context("ZIPバッファの読み取りに失敗")?;
-        let mut entry = archive
+        let entry = archive
             .by_index(index as usize)
             .with_context(|| format!("エントリが見つからない: index={index}"))?;
 
         if entry.compression() == zip::CompressionMethod::Stored {
             let start = entry.data_start().context("データ開始位置の取得に失敗")?;
             let size = entry.compressed_size();
+            super::check_declared_size(size, &entry_label(&entry))?;
             drop(entry);
             return start
                 .checked_add(size)
@@ -59,9 +53,9 @@ impl ZipHandler {
                 });
         }
 
-        let mut data = Vec::with_capacity(initial_capacity(entry.size()));
-        entry.read_to_end(&mut data)?;
-        Ok(data)
+        let size = entry.size();
+        let name = entry_label(&entry);
+        read_entry_limited(entry, size, &name)
     }
 
     pub fn read_entry_at(archive_path: &Path, index: u32) -> Result<Vec<u8>> {
@@ -69,12 +63,12 @@ impl ZipHandler {
             .with_context(|| format!("アーカイブを開けない: {}", archive_path.display()))?;
         let mut archive = zip::ZipArchive::new(file)
             .with_context(|| format!("ZIP読み取り失敗: {}", archive_path.display()))?;
-        let mut entry = archive
+        let entry = archive
             .by_index(index as usize)
             .with_context(|| format!("エントリが見つからない: index={index}"))?;
-        let mut data = Vec::with_capacity(initial_capacity(entry.size()));
-        entry.read_to_end(&mut data)?;
-        Ok(data)
+        let size = entry.size();
+        let name = entry_label(&entry);
+        read_entry_limited(entry, size, &name)
     }
 
     #[cfg(test)]
@@ -146,6 +140,10 @@ impl ArchiveHandler for ZipHandler {
 /// 失敗時にCP437へフォールバックするためCP932記録のZIPで文字化けする。
 /// 本関数はUTF-8として有効なら採用し、無効なら`MultiByteToWideChar`に
 /// コードページ932 (`CP_SHIFT_JIS`相当) を指定してデコードする。
+fn entry_label<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> String {
+    decode_zip_entry_name(entry.name_raw())
+}
+
 fn decode_zip_entry_name(raw: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(raw) {
         return s.to_string();
@@ -267,12 +265,6 @@ mod tests {
         }
         let error = ZipHandler::read_entry_from_buffer_at(&buffer, 0).unwrap_err();
         assert!(format!("{error:#}").contains("アーカイブの外"), "{error:#}");
-    }
-
-    #[test]
-    fn initial_capacity_is_capped() {
-        assert_eq!(initial_capacity(10), 10);
-        assert_eq!(initial_capacity(u64::MAX), MAX_INITIAL_CAPACITY as usize);
     }
 
     #[test]

@@ -53,8 +53,11 @@ impl ArchiveHandler for RarHandler {
                 super::is_image_entry(&entry_path, entry.is_directory(), &self.registry);
 
             if should_extract {
+                // unrarは展開量を打ち切れないため、記載された大きさで先に断り、展開後の大きさも確かめる。 (pyfltr: allow-comment)
+                super::check_declared_size(entry.unpacked_size, &entry_path)?;
                 match cursor.read() {
                     Ok((data, next)) => {
+                        super::check_declared_size(data.len() as u64, &entry_path)?;
                         let out_path = resolve_filename(target_dir, filename);
                         if std::fs::write(&out_path, &data).is_ok() {
                             results.push((out_path, entry_path, modified));

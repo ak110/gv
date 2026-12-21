@@ -48,8 +48,8 @@ impl ArchiveHandler for SevenZHandler {
                     return Ok(true);
                 }
 
-                let mut data = Vec::new();
-                std::io::Read::read_to_end(data_reader, &mut data)?;
+                let data = super::read_entry_limited(data_reader, entry.size(), &entry_path)
+                    .map_err(|e| sevenz_rust2::Error::Other(format!("{e:#}").into()))?;
 
                 let out_path = resolve_filename(&target_dir, filename);
                 std::fs::write(&out_path, &data)?;

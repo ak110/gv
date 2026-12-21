@@ -4,14 +4,18 @@ use crate::archive::ArchiveImageEntry;
 
 #[derive(Debug)]
 pub enum ZipBuffer {
-    Mmap(memmap2::Mmap),
+    /// マップ中に他プロセスが書き込めないよう、書込共有を拒否して開いたファイルをマップと同じ期間保持する。 (pyfltr: allow-comment)
+    Mmap {
+        mmap: memmap2::Mmap,
+        _file: std::fs::File,
+    },
     Memory(Vec<u8>),
 }
 
 impl AsRef<[u8]> for ZipBuffer {
     fn as_ref(&self) -> &[u8] {
         match self {
-            ZipBuffer::Mmap(m) => m,
+            ZipBuffer::Mmap { mmap, .. } => mmap,
             ZipBuffer::Memory(v) => v,
         }
     }

@@ -5,12 +5,69 @@ mod sevenz;
 pub mod susie;
 pub mod zip;
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 
 use crate::extension_registry::ExtensionRegistry;
+
+/// 高圧縮のアーカイブでメモリやディスクを使い切らないよう、1エントリの展開後の大きさをこの値までに限る。
+pub(crate) const MAX_ENTRY_SIZE: u64 = 1 << 30;
+
+/// サイズ欄は検証されない記載値のため、壊れたアーカイブの巨大な値で確保に失敗して異常終了しないよう事前確保だけを抑える。 (pyfltr: allow-comment)
+const MAX_INITIAL_CAPACITY: u64 = 64 * 1024 * 1024;
+
+fn initial_capacity(declared_size: u64) -> usize {
+    usize::try_from(declared_size.min(MAX_INITIAL_CAPACITY)).unwrap_or(0)
+}
+
+fn entry_too_large(entry_name: &str, limit: u64) -> anyhow::Error {
+    const GIB: u64 = 1 << 30;
+    let limit = if limit >= GIB && limit.is_multiple_of(GIB) {
+        format!("{}GiB", limit / GIB)
+    } else {
+        format!("{limit}バイト")
+    };
+    anyhow::anyhow!("展開後の大きさが上限の{limit}を超えるエントリは開けない: {entry_name}")
+}
+
+/// 記載された大きさと実際に展開した大きさの両方を`MAX_ENTRY_SIZE`と比べる。記載値は偽れるため、読む量も上限+1バイトで打ち切る。 (pyfltr: allow-comment)
+pub(crate) fn read_entry_limited(
+    reader: impl Read,
+    declared_size: u64,
+    entry_name: &str,
+) -> Result<Vec<u8>> {
+    read_limited(reader, declared_size, entry_name, MAX_ENTRY_SIZE)
+}
+
+fn read_limited(
+    reader: impl Read,
+    declared_size: u64,
+    entry_name: &str,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    check_size(declared_size, entry_name, limit)?;
+    let mut data = Vec::with_capacity(initial_capacity(declared_size));
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut data)
+        .with_context(|| format!("エントリの展開に失敗: {entry_name}"))?;
+    check_size(data.len() as u64, entry_name, limit)?;
+    Ok(data)
+}
+
+pub(crate) fn check_declared_size(declared_size: u64, entry_name: &str) -> Result<()> {
+    check_size(declared_size, entry_name, MAX_ENTRY_SIZE)
+}
+
+fn check_size(size: u64, entry_name: &str, limit: u64) -> Result<()> {
+    if size > limit {
+        return Err(entry_too_large(entry_name, limit));
+    }
+    Ok(())
+}
 
 pub fn builtin_formats() -> Vec<(&'static str, &'static [&'static str])> {
     vec![
@@ -242,6 +299,25 @@ pub fn dos_modified(packed: u32) -> std::time::SystemTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_limited_rejects_declared_or_actual_size_over_limit() {
+        assert_eq!(read_limited(&b"abcd"[..], 4, "a.png", 4).unwrap(), b"abcd");
+        let error = read_limited(&b"abcde"[..], 4, "a.png", 4).unwrap_err();
+        assert!(format!("{error:#}").contains("a.png"), "{error:#}");
+        assert!(read_limited(&b"ab"[..], 5, "a.png", 4).is_err());
+        assert!(read_limited(std::io::repeat(0), u64::MAX, "a.png", 4).is_err());
+        assert!(read_limited(std::io::repeat(0), 0, "a.png", 4).is_err());
+        assert!(check_declared_size(MAX_ENTRY_SIZE, "a.png").is_ok());
+        let error = check_declared_size(MAX_ENTRY_SIZE + 1, "a.png").unwrap_err();
+        assert!(format!("{error:#}").contains("1GiB"), "{error:#}");
+    }
+
+    #[test]
+    fn initial_capacity_is_capped() {
+        assert_eq!(initial_capacity(10), 10);
+        assert_eq!(initial_capacity(u64::MAX), MAX_INITIAL_CAPACITY as usize);
+    }
 
     #[test]
     fn is_archive_recognizes_extensions() {
