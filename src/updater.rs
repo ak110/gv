@@ -1,9 +1,39 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 
 /// GitHub Pages経由のバージョン情報URL(APIレートリミット回避)
 const VERSION_URL: &str = "https://ak110.github.io/gv/version.json";
+
+/// 呼び出し元はUIスレッドで待つため、ureqの既定（時間切れなし）では通信の停滞でウィンドウが応答しなくなる。 (pyfltr: allow-comment)
+const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// 低速回線でも完了できるよう全体には上限を置かず、通信の停滞だけを打ち切る。 (pyfltr: allow-comment)
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// ureqの既定上限（10MB）を超えた配布物でも更新でき、異常な応答でディスクを埋めない値にする。 (pyfltr: allow-comment)
+const DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+fn version_check_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(VERSION_CHECK_TIMEOUT))
+        .build()
+        .new_agent()
+}
+
+fn download_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_resolve(Some(DOWNLOAD_CONNECT_TIMEOUT))
+        .timeout_connect(Some(DOWNLOAD_CONNECT_TIMEOUT))
+        .timeout_send_request(Some(DOWNLOAD_CONNECT_TIMEOUT))
+        .timeout_recv_response(Some(DOWNLOAD_CONNECT_TIMEOUT))
+        .timeout_per_read(Some(DOWNLOAD_STALL_TIMEOUT))
+        .build()
+        .new_agent()
+}
 
 pub struct UpdateInfo {
     pub current_version: String,
@@ -15,7 +45,8 @@ pub struct UpdateInfo {
 pub fn check_for_update() -> Result<UpdateInfo> {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
 
-    let body = ureq::get(VERSION_URL)
+    let body = version_check_agent()
+        .get(VERSION_URL)
         .header("User-Agent", &format!("gv/{current_version}"))
         .call()
         .context("バージョン情報の取得失敗")?
@@ -111,15 +142,18 @@ fn prepare_update_with(
 }
 
 fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
-    let data = ureq::get(url)
+    let mut response = download_agent()
+        .get(url)
         .header("User-Agent", &format!("gv/{}", env!("CARGO_PKG_VERSION")))
         .call()
-        .context("ダウンロード失敗")?
+        .context("ダウンロード失敗")?;
+    let mut reader = response
         .body_mut()
-        .read_to_vec()
-        .context("ダウンロードデータ読み込み失敗")?;
-
-    std::fs::write(dest, &data).context("ダウンロードファイル書き込み失敗")?;
+        .with_config()
+        .limit(DOWNLOAD_MAX_BYTES)
+        .reader();
+    let mut file = std::fs::File::create(dest).context("ダウンロードファイル作成失敗")?;
+    std::io::copy(&mut reader, &mut file).context("ダウンロードデータの受信・書き込み失敗")?;
     Ok(())
 }
 
@@ -337,17 +371,22 @@ fn launch_batch(batch_path: &std::path::Path) -> Result<()> {
 
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
     let result = std::process::Command::new("cmd.exe")
-        .args(["/k", &batch_path.display().to_string()])
+        .raw_arg(cmd_batch_args("/k", batch_path))
         .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
         .spawn();
 
     if result.is_err() {
         std::process::Command::new("cmd.exe")
-            .args(["/k", &batch_path.display().to_string()])
+            .raw_arg(cmd_batch_args("/k", batch_path))
             .spawn()
             .context("バッチスクリプト起動失敗")?;
     }
     Ok(())
+}
+
+/// `cmd.exe`はパスに`(`・`&`などがあると先頭と末尾の引用符を外す（`cmd /?`）ため、全体をもう一重引用符で囲む。 (pyfltr: allow-comment)
+fn cmd_batch_args(switch: &str, batch_path: &Path) -> String {
+    format!("{switch} \"\"{}\"\"", batch_path.display())
 }
 
 fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
@@ -384,6 +423,34 @@ mod tests {
     use super::*;
     use crate::test_helpers::neutralize_batch_line;
     use std::path::Path;
+
+    #[test]
+    fn cmd_batch_args_runs_batch_in_folder_with_cmd_special_chars() {
+        use std::os::windows::process::CommandExt;
+
+        let dir = crate::test_helpers::TempDir::new("cmd_quote");
+        let folder = dir.join("John (Work) & a^b");
+        std::fs::create_dir(&folder).unwrap();
+        let batch = folder.join("update.bat");
+        let marker = dir.join("marker.txt");
+        std::fs::write(
+            &batch,
+            format!("@echo off\r\necho ok> \"{}\"\r\n", marker.display()),
+        )
+        .unwrap();
+
+        let output = std::process::Command::new("cmd.exe")
+            .raw_arg(cmd_batch_args("/c", &batch))
+            .output()
+            .expect("cmd.exe実行失敗");
+
+        assert!(
+            marker.exists(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn parse_version_semver() {
