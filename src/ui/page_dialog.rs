@@ -1,4 +1,5 @@
-use super::form_dialog::{FieldDef, NumberRule, show_form_dialog};
+use super::form_dialog::show_form_dialog;
+use crate::form_field::{FieldDef, NumberRule};
 use anyhow::{Context as _, Result};
 use windows::Win32::Foundation::HWND;
 pub fn show_page_dialog(parent: HWND, current: usize, total: usize) -> Result<Option<usize>> {

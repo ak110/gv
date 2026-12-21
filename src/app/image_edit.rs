@@ -91,13 +91,7 @@ impl AppWindow {
                 spec.title.into()
             };
             let hwnd = self.hwnd;
-            let spec = FilterSpec {
-                kind: spec.kind,
-                title: spec.title,
-                action: spec.action,
-                persistent_action: spec.persistent_action,
-                parameters: spec.parameters,
-            };
+            let spec = spec.clone();
             self.defer_modal(
                 move || crate::ui::filter_dialog::show_filter_dialog(hwnd, &title, &fields),
                 move |app, result| {

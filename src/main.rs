@@ -13,6 +13,7 @@ mod file_info;
 mod file_list;
 mod filter;
 mod filter_spec;
+mod form_field;
 mod help;
 mod image;
 mod paths;

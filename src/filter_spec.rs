@@ -1,6 +1,6 @@
 use crate::action::Action;
+use crate::form_field::{FieldDef, NumberRule};
 use crate::persistent_filter::FilterOperation;
-use crate::ui::form_dialog::{FieldDef, NumberRule};
 use anyhow::{Result, bail};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +34,7 @@ pub struct ParameterSpec {
     pub rule: NumberRule,
 }
 
+#[derive(Clone)]
 pub struct FilterSpec {
     pub kind: FilterKind,
     pub title: &'static str,

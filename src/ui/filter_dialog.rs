@@ -1,4 +1,4 @@
-pub use super::form_dialog::FieldDef;
+use crate::form_field::FieldDef;
 use anyhow::Result;
 use windows::Win32::Foundation::HWND;
 pub fn show_filter_dialog(
