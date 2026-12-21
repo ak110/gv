@@ -720,4 +720,25 @@ mod tests {
         let result = sel.hit_test_at(15.0, 15.0, &dr, 100, 100, 1.0);
         assert_eq!(result, HitTestResult::Outside);
     }
+
+    #[test]
+    fn handle_hit_radius_follows_ui_scale() {
+        let dr = test_draw_rect();
+        let mut sel = Selection::new();
+        sel.on_mouse_down(50.0, 50.0, &dr, 100, 100, 1.0);
+        sel.on_mouse_move(170.0, 170.0, &dr, 100, 100);
+        sel.on_mouse_up(100, 100);
+
+        let corner = sel.current_rect().unwrap();
+        let (cx, cy) = image_to_screen(corner.x, corner.y, &dr, 100, 100);
+        let off = HANDLE_HIT_RADIUS * 1.25;
+        assert_eq!(
+            sel.hit_test_at(cx - off, cy - off, &dr, 100, 100, 1.0),
+            HitTestResult::Outside
+        );
+        assert_eq!(
+            sel.hit_test_at(cx - off, cy - off, &dr, 100, 100, 1.5),
+            HitTestResult::Handle(HandleKind::TopLeft)
+        );
+    }
 }

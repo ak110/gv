@@ -53,9 +53,12 @@ impl ArchiveHandler for SusieArchiveHandler {
                 continue;
             }
 
+            // ほかの形式と同じ上限を、記載された大きさと実際に受け取った大きさの両方へ当てる。 (pyfltr: allow-comment)
+            super::check_declared_size(entry.filesize, &raw_filename)?;
             let position = { entry.position };
             match locked.get_file_to_memory(&path_str, position) {
                 Ok(data) => {
+                    super::check_declared_size(data.len() as u64, &raw_filename)?;
                     let out_path = resolve_filename(target_dir, filename);
                     if std::fs::write(&out_path, &data).is_ok() {
                         let timestamp = { entry.timestamp };

@@ -1006,14 +1006,30 @@ mod tests {
         let mut renderer = D2DRenderer::new(window.0, &config).unwrap();
         renderer.resize(320, 240).unwrap();
         let image = DecodedImage {
-            data: [10, 200, 30, 255].repeat(600 * 400),
-            width: 600,
-            height: 400,
+            data: [10, 200, 30, 255].repeat(6000 * 4000),
+            width: 6000,
+            height: 4000,
         };
-        renderer.layout.mode = super::super::layout::DisplayMode::Fixed(64.0);
         assert_eq!(
             renderer.draw(Some(&image), None).unwrap(),
             DrawOutcome::Drawn
+        );
+        // 拡大操作を上限まで繰り返し、各段階で描画が成功してビットマップが表示範囲を超えないことを確かめる。 (pyfltr: allow-comment)
+        for _ in 0..40 {
+            renderer.update_layout(LayoutChange::ZoomIn {
+                image: (image.width, image.height),
+                window: (320.0, 240.0),
+            });
+            assert_eq!(
+                renderer.draw(Some(&image), None).unwrap(),
+                DrawOutcome::Drawn
+            );
+            let entry = renderer.target.as_ref().unwrap().prescaled.as_ref();
+            assert!(entry.is_none_or(|entry| entry.width <= 320 && entry.height <= 240));
+        }
+        assert_eq!(
+            renderer.layout().mode,
+            super::super::layout::DisplayMode::Fixed(super::super::layout::MAX_ZOOM)
         );
         let entry = renderer
             .target
@@ -1023,7 +1039,6 @@ mod tests {
             .as_ref()
             .unwrap();
         assert!(entry.region.is_some());
-        assert!(entry.width <= 320 && entry.height <= 240);
     }
 
     #[test]
