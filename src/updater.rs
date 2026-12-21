@@ -220,10 +220,10 @@ fn extract_files_from_zip(
 ///   DBCSトレイルバイトが特殊文字と誤認されるため `goto` で制御する
 /// - 作業フォルダの削除は最後の行で`rmdir`と`exit 0`を連結する。
 ///   自身を削除した後にバッチへ戻らず、所有するcmd.exeを終了する。
-/// - バッチは作業フォルダをカレントディレクトリにして起動し、最後の行まで作業フォルダに留まる。
-///   起動時の削除処理は使用中の作業フォルダを消さないため、新しいgvが先に起動しても最後の行を読める。
-///   新しいgvは`start /D`で`%TEMP%`を作業ディレクトリにし、作業フォルダを使わない。
-///   最後の行で`%TEMP%`へ移ってから作業フォルダを削除する。
+/// - バッチは作業フォルダをカレントディレクトリにして起動し、最後の行まで作業フォルダに留まる。 (pyfltr: allow-comment)
+///   起動時の削除処理は使用中の作業フォルダを消さないため、新しいgvが先に起動しても最後の行を読める。 (pyfltr: allow-comment)
+///   新しいgvは`start /D`で`%TEMP%`を作業ディレクトリにし、作業フォルダを使わない。 (pyfltr: allow-comment)
+///   最後の行で`%TEMP%`へ移ってから作業フォルダを削除する。 (pyfltr: allow-comment)
 fn generate_update_batch(
     batch_path: &std::path::Path,
     update_exe: &std::path::Path,
@@ -670,7 +670,7 @@ mod tests {
         let batch_path = temp_dir.join("update.bat");
         generate_update_batch(&batch_path, &update, &target, &[], u32::MAX).unwrap();
 
-        // 新しいgvが起動直後に古い一時フォルダの削除処理を走らせた状況として、start の行を
+        // 新しいgvが起動直後に古い一時フォルダの削除処理を実行した状況として、start の行を (pyfltr: allow-comment)
         // 削除処理と同じ名前変更による所有の取得に置き換える。 (pyfltr: allow-comment)
         let text = String::from_utf8(std::fs::read(&batch_path).unwrap()).unwrap();
         let start_line = format!("start \"\" /D \"%TEMP%\" \"{}\"", target.display());
