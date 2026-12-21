@@ -1,3 +1,4 @@
+pub mod dib;
 mod exif_reader;
 mod standard;
 pub mod susie;

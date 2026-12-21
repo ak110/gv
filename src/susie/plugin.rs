@@ -5,10 +5,9 @@ use anyhow::{Context as _, Result, bail};
 use libloading::Library;
 
 use super::ffi::*;
-use super::util::{
-    HLocalGuard, dib_to_rgba, from_ansi, hlocal_from_isize, local_size, to_ansi, with_local_lock,
-};
+use super::util::{HLocalGuard, from_ansi, hlocal_from_isize, to_ansi, with_local_bytes};
 use crate::image::DecodedImage;
+use crate::image::dib::{UndeclaredAlpha, dib_to_rgba};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SusiePluginType {
@@ -36,6 +35,7 @@ pub struct SusiePlugin {
 unsafe impl Send for SusiePlugin {}
 
 const IS_SUPPORTED_HEADER_SIZE: usize = 2048;
+const MAX_ARCHIVE_ENTRIES: usize = 10000;
 
 /// プラグインは長さを受け取らず先頭2KBまで読むため、仕様どおり短いデータは0で埋めて渡す。 (pyfltr: allow-comment)
 fn padded_header(data: &[u8]) -> [u8; IS_SUPPORTED_HEADER_SIZE] {
@@ -132,6 +132,7 @@ impl SusiePlugin {
 
     fn call_get_plugin_info_static(func: GetPluginInfoFn, info_no: i32) -> String {
         let mut buf = vec![0u8; 256];
+        // SAFETY: bufは呼び出しの間生存し、プラグインへ渡す長さはbufの長さと一致する。 (pyfltr: allow-comment)
         let len = unsafe { func(info_no, buf.as_mut_ptr(), buf.len() as i32) };
         if len > 0 {
             from_ansi(&buf)
@@ -184,6 +185,8 @@ impl SusiePlugin {
         let mut h_bm: isize = 0;
 
         // flag=1: メモリイメージモード (bufはデータポインタ、lenはデータサイズ)
+        // SAFETY: dataと出力先の2変数は呼び出しの間生存し、lenはdataの長さと一致する。 (pyfltr: allow-comment)
+        // プラグインは出力先へLocalAllocしたハンドルを書き、解放はHLocalGuardが受け持つ。 (pyfltr: allow-comment)
         let result = unsafe {
             get_picture(
                 data.as_ptr(),
@@ -205,11 +208,14 @@ impl SusiePlugin {
         let _guard_info = HLocalGuard(h_info);
         let _guard_bits = HLocalGuard(h_bits);
 
-        let image = with_local_lock(h_info, |bmi_ptr| {
-            with_local_lock(h_bits, |bits_ptr| {
-                dib_to_rgba(bmi_ptr as *const u8, bits_ptr as *const u8)
+        // Susieプラグインは4バイト目をアルファと宣言せずに返すことがあるため、すべて0でなければ使う。 (pyfltr: allow-comment)
+        let image = with_local_bytes(h_info, |info| {
+            with_local_bytes(h_bits, |bits| {
+                dib_to_rgba(info, bits, UndeclaredAlpha::FourthByte)
             })
         })
+        .and_then(|result| result)
+        .and_then(|result| result)
         .with_context(|| format!("DIB変換失敗: {filename}"))?;
 
         Ok(image)
@@ -223,6 +229,8 @@ impl SusiePlugin {
         let ansi_path = to_ansi(archive_path);
         let mut h_inf: isize = 0;
 
+        // SAFETY: NUL終端のansi_pathと出力先のh_infは呼び出しの間生存する。 (pyfltr: allow-comment)
+        // プラグインは出力先へLocalAllocしたハンドルを書き、解放はHLocalGuardが受け持つ。 (pyfltr: allow-comment)
         let result =
             unsafe { get_archive_info(ansi_path.as_ptr(), 0, 0, std::ptr::from_mut(&mut h_inf)) };
 
@@ -233,32 +241,23 @@ impl SusiePlugin {
         let handle = hlocal_from_isize(h_inf);
         let _guard = HLocalGuard(handle);
 
-        let entries = with_local_lock(handle, |ptr| {
-            if ptr.is_null() {
-                return Vec::new();
-            }
-
-            let entry_size = std::mem::size_of::<ArchiveFileInfo>();
-            let mut entries = Vec::new();
-            let mut offset = 0usize;
-            loop {
-                // SAFETY: ptr は `LocalLock` で取得した有効なメモリ領域を指す。offset はアライン境界内で
-                // entry_size ずつ進むため、キャスト後の ArchiveFileInfo への参照は妥当である。
-                // ループ内で offset の上限チェック（10000エントリ）により暴走を防止する。
-                let entry_ptr = unsafe { ptr.cast::<u8>().add(offset) };
-                let entry = unsafe { &*entry_ptr.cast::<ArchiveFileInfo>() };
-                if entry.is_terminator() {
-                    break;
-                }
-                entries.push(entry.clone());
-                offset += entry_size;
-
-                if entries.len() >= 10000 {
-                    break;
-                }
-            }
-            entries
-        });
+        if handle.is_invalid() {
+            return Ok(Vec::new());
+        }
+        // 終端の項目がなくても、LocalSizeの範囲の外は読まない。 (pyfltr: allow-comment)
+        let entries = with_local_bytes(handle, |bytes| {
+            bytes
+                .chunks_exact(std::mem::size_of::<ArchiveFileInfo>())
+                .take(MAX_ARCHIVE_ENTRIES)
+                // SAFETY: chunkはArchiveFileInfoと同じ長さを持つ。packed(1)の整数とバイト配列だけの構造体で、 (pyfltr: allow-comment)
+                // 任意のビット列が有効な値になり、read_unalignedは整列を要しない。 (pyfltr: allow-comment)
+                .map(|chunk| unsafe {
+                    std::ptr::read_unaligned(chunk.as_ptr().cast::<ArchiveFileInfo>())
+                })
+                .take_while(|entry| !entry.is_terminator())
+                .collect::<Vec<_>>()
+        })
+        .with_context(|| format!("GetArchiveInfoの結果を読めない: {archive_path}"))?;
 
         Ok(entries)
     }
@@ -271,6 +270,8 @@ impl SusiePlugin {
         let ansi_path = to_ansi(archive_path);
         let mut h_dest: isize = 0;
 
+        // SAFETY: NUL終端のansi_pathと出力先のh_destは呼び出しの間生存する。flag=0x0100はメモリ出力で、 (pyfltr: allow-comment)
+        // プラグインはdestが指すh_destへLocalAllocしたハンドルを書く。解放はHLocalGuardが受け持つ。 (pyfltr: allow-comment)
         let result = unsafe {
             get_file(
                 ansi_path.as_ptr(),
@@ -292,18 +293,8 @@ impl SusiePlugin {
 
         let handle = hlocal_from_isize(h_dest);
         let _guard = HLocalGuard(handle);
-        let size = local_size(handle);
-
-        let data = with_local_lock(handle, |ptr| {
-            if ptr.is_null() || size == 0 {
-                Vec::new()
-            } else {
-                // SAFETY: ptr は `LocalLock` で取得した有効なメモリ領域を指し、size は `LocalSize` で確認した
-                // 正確なバイト数である。スライス変換後の参照は with_local_lock のクロージャ内に留まり、
-                // LocalUnlock 後に参照が逃げないことが保証される（to_vec で所有権化）。
-                unsafe { std::slice::from_raw_parts(ptr as *const u8, size) }.to_vec()
-            }
-        });
+        let data = with_local_bytes(handle, <[u8]>::to_vec)
+            .with_context(|| format!("GetFileの結果を読めない: {archive_path}"))?;
 
         if data.is_empty() {
             bail!("GetFile: データが空");

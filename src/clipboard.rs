@@ -13,6 +13,7 @@ unsafe extern "system" {
 }
 
 use crate::image::DecodedImage;
+use crate::image::dib::{UndeclaredAlpha, packed_dib_to_rgba};
 use crate::util::to_wide;
 
 const CF_UNICODETEXT: u32 = 13;
@@ -113,200 +114,26 @@ pub fn copy_image_to_clipboard(hwnd: HWND, image: &DecodedImage) -> Result<()> {
 }
 
 pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
-    // SAFETY:
-    // - GetClipboardData の戻り値 HGLOBAL に GlobalLock してから読み取る。GlobalSize で
-    //   実バイト数を確認し、required_size を計算してバウンドチェック後にのみアクセスする。
-    // - DIB ヘッダは pack されていないアライメントの可能性があるため `ptr::read_unaligned` で
-    //   読み取る (フィールドはそれぞれ 4/4/2 バイト境界に並ばない場合がある)。
-    // - ピクセルデータの読み込みも src_row + x*bytes_per_pixel が required_size 内に収まる
-    //   ことを上で検証済みなので、`*src.add(...)` は確保領域内。
-    // - V4/V5ヘッダのアルファマスク読み取り (header.add(52)) は data_size >= bi_size の
-    //   バウンドチェック済みであり、bi_size >= 108 のとき確保領域内アクセスとなる。
-    unsafe {
-        let _clipboard = Clipboard::open(hwnd)?;
+    let _clipboard = Clipboard::open(hwnd)?;
 
-        let handle = GetClipboardData(CF_DIB.0 as u32);
-        let Ok(handle) = handle else {
-            return Ok(None);
-        };
-
-        let hglobal = windows::Win32::Foundation::HGLOBAL(handle.0.cast());
-        let ptr = GlobalLock(hglobal);
-        if ptr.is_null() {
-            bail!("GlobalLock失敗");
-        }
-
-        let _lock = GlobalLockGuard(hglobal);
-        let data_size = GlobalSize(hglobal);
-        if data_size < 40 {
-            bail!("DIBデータが不正 (サイズ不足)");
-        }
-
-        let header: *const u8 = ptr.cast();
-        let width = i32::from_le_bytes(std::ptr::read_unaligned(header.add(4).cast::<[u8; 4]>()));
-        let height = i32::from_le_bytes(std::ptr::read_unaligned(header.add(8).cast::<[u8; 4]>()));
-        let bit_count =
-            u16::from_le_bytes(std::ptr::read_unaligned(header.add(14).cast::<[u8; 2]>()));
-
-        let abs_height = height.unsigned_abs();
-        let top_down = height < 0;
-
-        if bit_count != 24 && bit_count != 32 {
-            bail!("未対応のDIBビット深度: {bit_count}");
-        }
-
-        let bi_size = u32::from_le_bytes(std::ptr::read_unaligned(header.cast::<[u8; 4]>()));
-        let bi_compression =
-            u32::from_le_bytes(std::ptr::read_unaligned(header.add(16).cast::<[u8; 4]>()));
-
-        if bi_size < 40 {
-            bail!("DIBヘッダサイズが不正: {bi_size}");
-        }
-
-        let alpha_mask = if bi_size >= 108 && data_size >= bi_size as usize {
-            u32::from_le_bytes(std::ptr::read_unaligned(header.add(52).cast::<[u8; 4]>()))
-        } else {
-            0
-        };
-        let dib_has_alpha = has_dib_alpha(bi_size, bi_compression, alpha_mask);
-
-        let bytes_per_pixel = (bit_count / 8) as usize;
-        let src_row_stride = (width as usize * bytes_per_pixel).div_ceil(4) * 4;
-        let pixel_offset = compute_dib_pixel_offset(bi_size, bi_compression);
-
-        let required_size =
-            pixel_offset.saturating_add(src_row_stride.saturating_mul(abs_height as usize));
-        if required_size > data_size {
-            bail!("DIBデータが不正 (ピクセルデータ不足)");
-        }
-
-        let mut rgba = vec![0u8; width as usize * abs_height as usize * 4];
-
-        for y in 0..abs_height as usize {
-            let src_y = if top_down {
-                y
-            } else {
-                abs_height as usize - 1 - y
-            };
-            let src_row = pixel_offset + src_y * src_row_stride;
-            let dst_row = y * width as usize * 4;
-
-            for x in 0..width as usize {
-                let src = header.add(src_row + x * bytes_per_pixel);
-                let dst = dst_row + x * 4;
-                rgba[dst] = *src.add(2);
-                rgba[dst + 1] = *src.add(1);
-                rgba[dst + 2] = *src;
-                rgba[dst + 3] = if bit_count == 32 && dib_has_alpha {
-                    *src.add(3)
-                } else {
-                    255
-                };
-            }
-        }
-
-        Ok(Some(DecodedImage {
-            data: rgba,
-            width: width as u32,
-            height: abs_height,
-        }))
+    // SAFETY: クリップボードを開いている間、GetClipboardDataは所有者が持つハンドルを返す。 (pyfltr: allow-comment)
+    let Ok(handle) = (unsafe { GetClipboardData(CF_DIB.0 as u32) }) else {
+        return Ok(None);
+    };
+    let hglobal = HGLOBAL(handle.0.cast());
+    // SAFETY: GlobalLockはハンドルだけを受け取り、無効なハンドルにはnullを返す。 (pyfltr: allow-comment)
+    let ptr = unsafe { GlobalLock(hglobal) };
+    if ptr.is_null() {
+        bail!("GlobalLock失敗");
     }
-}
-
-/// DIBヘッダ情報から32ビットDIBの4バイト目にあるアルファチャンネルの有効性を判定する。
-///
-/// 32ビットDIBの4バイト目は仕様上パディングであり、アルファチャンネルとして使用するには
-/// ヘッダで明示的に宣言されている必要がある。BITMAPINFOHEADER(biSize=40)では
-/// BI_ALPHABITFIELDS(6)のみアルファ有効とし、V4/V5ヘッダ(biSize≥108)では
-/// bV4AlphaMask(オフセット52)が非ゼロの場合にアルファ有効とする。
-fn has_dib_alpha(bi_size: u32, bi_compression: u32, alpha_mask: u32) -> bool {
-    const BI_ALPHABITFIELDS: u32 = 6;
-
-    if bi_size == 40 {
-        bi_compression == BI_ALPHABITFIELDS
-    } else {
-        alpha_mask != 0
-    }
-}
-
-fn compute_dib_pixel_offset(bi_size: u32, bi_compression: u32) -> usize {
-    const BI_BITFIELDS: u32 = 3;
-    const BI_ALPHABITFIELDS: u32 = 6;
-
-    if bi_size == 40 {
-        match bi_compression {
-            BI_BITFIELDS => 40 + 12,
-            BI_ALPHABITFIELDS => 40 + 16,
-            _ => 40,
-        }
-    } else {
-        bi_size as usize
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_compute_dib_pixel_offset_bi_rgb() {
-        assert_eq!(compute_dib_pixel_offset(40, 0), 40);
-    }
-
-    #[test]
-    fn test_compute_dib_pixel_offset_bi_bitfields() {
-        assert_eq!(compute_dib_pixel_offset(40, 3), 52);
-    }
-
-    #[test]
-    fn test_compute_dib_pixel_offset_bi_alphabitfields() {
-        assert_eq!(compute_dib_pixel_offset(40, 6), 56);
-    }
-
-    #[test]
-    fn test_compute_dib_pixel_offset_v4_header() {
-        assert_eq!(compute_dib_pixel_offset(108, 0), 108);
-        assert_eq!(compute_dib_pixel_offset(108, 3), 108);
-    }
-
-    #[test]
-    fn test_compute_dib_pixel_offset_v5_header() {
-        assert_eq!(compute_dib_pixel_offset(124, 0), 124);
-        assert_eq!(compute_dib_pixel_offset(124, 3), 124);
-    }
-
-    #[test]
-    fn test_has_dib_alpha_bi_rgb() {
-        assert!(!has_dib_alpha(40, 0, 0));
-    }
-
-    #[test]
-    fn test_has_dib_alpha_bi_bitfields() {
-        assert!(!has_dib_alpha(40, 3, 0));
-    }
-
-    #[test]
-    fn test_has_dib_alpha_bi_alphabitfields() {
-        assert!(has_dib_alpha(40, 6, 0));
-    }
-
-    #[test]
-    fn test_has_dib_alpha_v4_no_mask() {
-        assert!(!has_dib_alpha(108, 0, 0));
-    }
-
-    #[test]
-    fn test_has_dib_alpha_v4_with_mask() {
-        assert!(has_dib_alpha(108, 0, 0xFF000000));
-    }
-
-    #[test]
-    fn test_has_dib_alpha_v5_no_mask() {
-        assert!(!has_dib_alpha(124, 0, 0));
-    }
-
-    #[test]
-    fn test_has_dib_alpha_v5_with_mask() {
-        assert!(has_dib_alpha(124, 0, 0xFF000000));
-    }
+    let _lock = GlobalLockGuard(hglobal);
+    // SAFETY: GlobalSizeはハンドルだけを受け取り、無効なハンドルには0を返す。 (pyfltr: allow-comment)
+    let data_size = unsafe { GlobalSize(hglobal) };
+    // SAFETY: ロック中のptrはdata_sizeバイトの確保領域の先頭を指し、u8は整列を要しない。 (pyfltr: allow-comment)
+    // スライスはロックとクリップボードを開いている間だけ使い、変換後の画像は複製したバイト列だけを持つ。 (pyfltr: allow-comment)
+    let data = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>().cast_const(), data_size) };
+    // CF_DIBの4バイト目は、ヘッダーがアルファを宣言した時だけ使う。 (pyfltr: allow-comment)
+    packed_dib_to_rgba(data, UndeclaredAlpha::Opaque)
+        .context("クリップボードの画像データが不正")
+        .map(Some)
 }
