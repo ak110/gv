@@ -220,8 +220,10 @@ fn extract_files_from_zip(
 ///   DBCSトレイルバイトが特殊文字と誤認されるため `goto` で制御する
 /// - 作業フォルダの削除は最後の行で`rmdir`と`exit 0`を連結する。
 ///   自身を削除した後にバッチへ戻らず、所有するcmd.exeを終了する。
-/// - バッチは作業フォルダをカレントディレクトリにして起動する。新しいgvを起動する前に`%TEMP%`へ移り、
-///   新しいgvが作業フォルダをカレントディレクトリとして持たないようにする。
+/// - バッチは作業フォルダをカレントディレクトリにして起動し、最後の行まで作業フォルダに留まる。
+///   起動時の削除処理は使用中の作業フォルダを消さないため、新しいgvが先に起動しても最後の行を読める。
+///   新しいgvは`start /D`で`%TEMP%`を作業ディレクトリにし、作業フォルダを使わない。
+///   最後の行で`%TEMP%`へ移ってから作業フォルダを削除する。
 fn generate_update_batch(
     batch_path: &std::path::Path,
     update_exe: &std::path::Path,
@@ -341,9 +343,8 @@ goto copy_extra
 :update_done
 echo.
 echo 更新が完了しました。ぐらびゅ を起動します...
-cd /d "%TEMP%"
-start "" "{target}"
-rmdir /s /q "{work}" & exit 0
+start "" /D "%TEMP%" "{target}"
+cd /d "%TEMP%" & rmdir /s /q "{work}" & exit 0
 "#,
         pid = pid,
         update = update_exe.display(),
@@ -535,7 +536,10 @@ mod tests {
             Path::new(r"C:\app").join("README.md").display()
         )));
         assert!(text.contains(":extra_copy_failed\r\n"));
-        assert!(text.ends_with(&format!("rmdir /s /q \"{}\" & exit 0\r\n", work.display())));
+        assert!(text.ends_with(&format!(
+            "cd /d \"%TEMP%\" & rmdir /s /q \"{}\" & exit 0\r\n",
+            work.display()
+        )));
     }
 
     #[test]
@@ -645,6 +649,60 @@ mod tests {
             std::fs::read(&target).unwrap(),
             b"UPDATED",
             "gv.exe は新しいexeであるべき"
+        );
+    }
+
+    #[test]
+    fn batch_finishes_when_new_instance_cleans_up_right_after_start() {
+        use std::os::windows::process::CommandExt as _;
+        let base_dir = crate::test_helpers::TempDir::new("batch_cleanup_race");
+        let install_dir = base_dir.join("install");
+        let temp_dir = crate::temp_cleanup::create_temp_dir_in(
+            &base_dir,
+            crate::temp_cleanup::TempPurpose::Update,
+        )
+        .unwrap();
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let target = install_dir.join("gv.exe");
+        let update = temp_dir.join("update.exe");
+        std::fs::write(&target, b"OLD_EXE").unwrap();
+        std::fs::write(&update, b"NEW_EXE").unwrap();
+        let batch_path = temp_dir.join("update.bat");
+        generate_update_batch(&batch_path, &update, &target, &[], u32::MAX).unwrap();
+
+        // 新しいgvが起動直後に古い一時フォルダの削除処理を走らせた状況として、start の行を
+        // 削除処理と同じ名前変更による所有の取得に置き換える。 (pyfltr: allow-comment)
+        let text = String::from_utf8(std::fs::read(&batch_path).unwrap()).unwrap();
+        let start_line = format!("start \"\" /D \"%TEMP%\" \"{}\"", target.display());
+        assert!(text.contains(&start_line), "{text}");
+        let claimed_name = format!(
+            "{}.removing",
+            temp_dir.file_name().unwrap().to_string_lossy()
+        );
+        let raced = text.replace(
+            &start_line,
+            &format!("ren \"{}\" \"{claimed_name}\"", temp_dir.display()),
+        );
+        std::fs::write(&batch_path, raced).unwrap();
+
+        let output = std::process::Command::new("cmd.exe")
+            .arg("/c")
+            .raw_arg(format!("\"\"{}\"\"", batch_path.display()))
+            .current_dir(&temp_dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "stdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(stdout.contains("更新が完了しました"), "{stdout}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"NEW_EXE");
+        assert!(!temp_dir.exists(), "作業フォルダはバッチが片付ける");
+        assert!(
+            !base_dir.join(&claimed_name).exists(),
+            "使用中の作業フォルダは名前を変えられない"
         );
     }
 

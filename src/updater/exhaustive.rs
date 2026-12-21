@@ -77,15 +77,14 @@ fn parse<'a>(batch: &'a str, extras: &[PathBuf]) -> (Vec<Op<'a>>, HashMap<&'a st
                 r#"move /y "work/update.exe" "install/gv.exe""# => Op::Install,
                 r#"rename "install/gv.exe.old" "gv.exe""# => Op::Restore,
                 "echo 更新が完了しました。ぐらびゅ を起動します..." => Op::Done,
-                r#"rmdir /s /q "work" & exit 0"# => Op::ExitSuccess,
-                r#"start "" "install/gv.exe""# => Op::Launch,
+                r#"cd /d "%TEMP%" & rmdir /s /q "work" & exit 0"# => Op::ExitSuccess,
+                r#"start "" /D "%TEMP%" "install/gv.exe""# => Op::Launch,
                 "exit /b 1" => Op::Halt,
                 "@echo off"
                 | "chcp 65001 >nul"
                 | "title gv update"
                 | "pause >nul"
                 | "timeout /t 1 /nobreak >nul"
-                | r#"cd /d "%TEMP%""#
                 | ""
                 | "echo." => Op::Next,
                 line if line.starts_with("echo ") => Op::Next,
