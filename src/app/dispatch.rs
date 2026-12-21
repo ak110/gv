@@ -148,6 +148,35 @@ impl WindowState {
         if self.destroyed.get() {
             return None;
         }
+        if msg == WM_DPICHANGED {
+            // 表示スケールの違うモニターへ移った時に、システムが推奨する大きさへウィンドウを合わせる。 (pyfltr: allow-comment)
+            // 描画先は物理ピクセルで描くためDPIの更新は要らず、続くWM_SIZEで描画先の大きさが追従する。 (pyfltr: allow-comment)
+            // SAFETY: WM_DPICHANGEDのlparamは、メッセージの処理中有効な推奨矩形のRECTを指す。値だけを複製する。 (pyfltr: allow-comment)
+            let suggested = unsafe { *(lparam.0 as *const windows::Win32::Foundation::RECT) };
+            // 全画面では推奨矩形がモニターからはみ出すため、移った先のモニター全体に合わせ直す。 (pyfltr: allow-comment)
+            let fullscreen = self
+                .app
+                .try_borrow()
+                .is_ok_and(|app| app.fullscreen.is_fullscreen());
+            let rect = if fullscreen {
+                crate::ui::fullscreen::monitor_rect_of(&suggested).unwrap_or(suggested)
+            } else {
+                suggested
+            };
+            // SAFETY: self.hwndはこの状態を登録した生存中のウィンドウである。 (pyfltr: allow-comment)
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            return Some(LRESULT(0));
+        }
         if msg == WM_DOCUMENT_EVENT && self.modal.get() {
             self.pending_document.set(true);
             return Some(LRESULT(0));

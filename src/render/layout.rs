@@ -1,3 +1,6 @@
+/// 拡大操作で到達できる最大の倍率。拡大を続けても描画の座標が浮動小数点の精度や範囲を外れないようにする。 (pyfltr: allow-comment)
+pub const MAX_ZOOM: f32 = 64.0;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DisplayMode {
     AutoShrink,
@@ -22,7 +25,7 @@ pub(crate) enum LayoutChange {
     AutoShrink,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrawRect {
     pub x: f32,
     pub y: f32,
@@ -143,7 +146,8 @@ impl Layout {
         window_height: f32,
     ) {
         let current = self.effective_scale(image_width, image_height, window_width, window_height);
-        self.mode = DisplayMode::Fixed(current * 1.4);
+        // 自動調整で既に上限を超えている時は縮めない。 (pyfltr: allow-comment)
+        self.mode = DisplayMode::Fixed((current * 1.4).min(MAX_ZOOM.max(current)));
     }
 
     pub fn zoom_out(
@@ -265,6 +269,20 @@ mod tests {
         layout.zoom_in(200, 200, 800.0, 600.0);
         let rect = layout.calculate(200, 200, 800.0, 600.0);
         assert!((rect.width - 840.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn zoom_in_stops_at_max_zoom() {
+        let mut layout = Layout::new();
+        layout.mode = DisplayMode::Fixed(1.0);
+        for _ in 0..100 {
+            layout.zoom_in(6000, 4000, 1920.0, 1080.0);
+        }
+        assert_eq!(layout.mode, DisplayMode::Fixed(MAX_ZOOM));
+
+        layout.mode = DisplayMode::AutoFit;
+        layout.zoom_in(1, 1, 1920.0, 1080.0);
+        assert_eq!(layout.mode, DisplayMode::Fixed(1080.0));
     }
 
     #[test]

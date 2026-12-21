@@ -32,8 +32,14 @@ impl AppWindow {
         let sx = (lparam.0 & 0xFFFF) as i16 as f32;
         let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
 
-        self.selection
-            .on_mouse_down(sx, sy, &draw_rect, img.width, img.height);
+        self.selection.on_mouse_down(
+            sx,
+            sy,
+            &draw_rect,
+            img.width,
+            img.height,
+            crate::ui::window::dpi_scale(self.hwnd),
+        );
 
         if self.selection.is_dragging() {
             unsafe {
@@ -103,9 +109,14 @@ impl AppWindow {
         let sx = pt.x as f32;
         let sy = pt.y as f32;
 
-        let hit = self
-            .selection
-            .hit_test_at(sx, sy, draw_rect, img.width, img.height);
+        let hit = self.selection.hit_test_at(
+            sx,
+            sy,
+            draw_rect,
+            img.width,
+            img.height,
+            crate::ui::window::dpi_scale(self.hwnd),
+        );
         let cursor_id = match hit {
             HitTestResult::Handle(HandleKind::TopLeft | HandleKind::BottomRight) => {
                 Some(IDC_SIZENWSE)

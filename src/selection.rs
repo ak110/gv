@@ -142,6 +142,7 @@ impl Selection {
         draw_rect: &DrawRect,
         img_width: u32,
         img_height: u32,
+        ui_scale: f32,
     ) {
         let (px, py) = screen_to_image(sx, sy, draw_rect, img_width, img_height);
 
@@ -152,7 +153,7 @@ impl Selection {
         match &self.state {
             SelectionState::Selected { rect } => {
                 if let Some(handle) =
-                    hit_test_handle(sx, sy, rect, draw_rect, img_width, img_height)
+                    hit_test_handle(sx, sy, rect, draw_rect, img_width, img_height, ui_scale)
                 {
                     self.state = SelectionState::Resizing {
                         rect: *rect,
@@ -273,12 +274,15 @@ impl Selection {
         draw_rect: &DrawRect,
         img_width: u32,
         img_height: u32,
+        ui_scale: f32,
     ) -> HitTestResult {
         let SelectionState::Selected { rect } = &self.state else {
             return HitTestResult::Outside;
         };
 
-        if let Some(handle) = hit_test_handle(sx, sy, rect, draw_rect, img_width, img_height) {
+        if let Some(handle) =
+            hit_test_handle(sx, sy, rect, draw_rect, img_width, img_height, ui_scale)
+        {
             return HitTestResult::Handle(handle);
         }
 
@@ -332,9 +336,10 @@ fn hit_test_handle(
     draw_rect: &DrawRect,
     img_width: u32,
     img_height: u32,
+    ui_scale: f32,
 ) -> Option<HandleKind> {
     let handles = handle_positions(rect);
-    let r = HANDLE_HIT_RADIUS;
+    let r = HANDLE_HIT_RADIUS * ui_scale;
 
     for (kind, hx, hy) in handles {
         let (screen_x, screen_y) = image_to_screen(hx, hy, draw_rect, img_width, img_height);
@@ -470,7 +475,7 @@ mod tests {
         let dr = test_draw_rect();
         let mut sel = Selection::new();
 
-        sel.on_mouse_down(30.0, 30.0, &dr, 100, 100);
+        sel.on_mouse_down(30.0, 30.0, &dr, 100, 100, 1.0);
         assert!(sel.is_dragging());
 
         sel.on_mouse_move(130.0, 110.0, &dr, 100, 100);
@@ -491,7 +496,7 @@ mod tests {
     fn selection_deselect() {
         let dr = test_draw_rect();
         let mut sel = Selection::new();
-        sel.on_mouse_down(30.0, 30.0, &dr, 100, 100);
+        sel.on_mouse_down(30.0, 30.0, &dr, 100, 100, 1.0);
         sel.on_mouse_move(130.0, 130.0, &dr, 100, 100);
         sel.on_mouse_up(100, 100);
         assert!(sel.is_selected());
@@ -680,7 +685,7 @@ mod tests {
         let dr = test_draw_rect();
         let mut sel = Selection::new();
 
-        sel.on_mouse_down(110.0, 110.0, &dr, 100, 100);
+        sel.on_mouse_down(110.0, 110.0, &dr, 100, 100, 1.0);
         sel.on_mouse_up(100, 100);
 
         assert!(!sel.is_selected());
@@ -705,14 +710,14 @@ mod tests {
         let dr = test_draw_rect();
         let mut sel = Selection::new();
 
-        sel.on_mouse_down(50.0, 50.0, &dr, 100, 100);
+        sel.on_mouse_down(50.0, 50.0, &dr, 100, 100, 1.0);
         sel.on_mouse_move(170.0, 170.0, &dr, 100, 100);
         sel.on_mouse_up(100, 100);
 
-        let result = sel.hit_test_at(110.0, 110.0, &dr, 100, 100);
+        let result = sel.hit_test_at(110.0, 110.0, &dr, 100, 100, 1.0);
         assert_eq!(result, HitTestResult::Inside);
 
-        let result = sel.hit_test_at(15.0, 15.0, &dr, 100, 100);
+        let result = sel.hit_test_at(15.0, 15.0, &dr, 100, 100, 1.0);
         assert_eq!(result, HitTestResult::Outside);
     }
 }

@@ -33,7 +33,82 @@ struct PrescaledEntry {
     source_key: usize,
     width: u32,
     height: u32,
+    region: Option<VisibleRegion>,
     bitmap: ID2D1Bitmap,
+}
+
+/// 拡大などで画像の一部だけが表示範囲に入る時に、表示範囲に入る部分だけを拡縮するための範囲。 (pyfltr: allow-comment)
+/// ビットマップの寸法とCPU上のバッファを表示範囲の大きさまでに抑え、`GetMaximumBitmapSize`の超過や巨大な確保を避ける。 (pyfltr: allow-comment)
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct VisibleRegion {
+    /// 描画先の矩形（描画矩形と表示範囲の共通部分）。 (pyfltr: allow-comment)
+    dest: DrawRect,
+    /// 拡縮後のビットマップの寸法。 (pyfltr: allow-comment)
+    width: u32,
+    height: u32,
+    /// `dest`に対応する元画像の範囲（左、上、幅、高さ。単位は元画像の画素）。 (pyfltr: allow-comment)
+    source: (f64, f64, f64, f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Visibility {
+    Full,
+    Partial(VisibleRegion),
+    Hidden,
+}
+
+/// `viewport`は左、上、右、下の順。 (pyfltr: allow-comment)
+fn visibility(
+    draw_rect: &DrawRect,
+    viewport: (f32, f32, f32, f32),
+    image_width: u32,
+    image_height: u32,
+) -> Visibility {
+    let (view_left, view_top, view_right, view_bottom) = viewport;
+    let right = draw_rect.x + draw_rect.width;
+    let bottom = draw_rect.y + draw_rect.height;
+    if draw_rect.x >= view_left
+        && draw_rect.y >= view_top
+        && right <= view_right
+        && bottom <= view_bottom
+    {
+        return Visibility::Full;
+    }
+    let left = draw_rect.x.max(view_left);
+    let top = draw_rect.y.max(view_top);
+    let right = right.min(view_right);
+    let bottom = bottom.min(view_bottom);
+    if !(right > left && bottom > top) {
+        return Visibility::Hidden;
+    }
+    let scale_x = f64::from(draw_rect.width) / f64::from(image_width);
+    let scale_y = f64::from(draw_rect.height) / f64::from(image_height);
+    let to_source = |position: f32, origin: f32, scale: f64, limit: u32| {
+        ((f64::from(position) - f64::from(origin)) / scale).clamp(0.0, f64::from(limit))
+    };
+    let source_left = to_source(left, draw_rect.x, scale_x, image_width);
+    let source_top = to_source(top, draw_rect.y, scale_y, image_height);
+    let source_right = to_source(right, draw_rect.x, scale_x, image_width);
+    let source_bottom = to_source(bottom, draw_rect.y, scale_y, image_height);
+    if !(source_right > source_left && source_bottom > source_top) {
+        return Visibility::Hidden;
+    }
+    Visibility::Partial(VisibleRegion {
+        dest: DrawRect {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        },
+        width: ((right - left).round() as u32).max(1),
+        height: ((bottom - top).round() as u32).max(1),
+        source: (
+            source_left,
+            source_top,
+            source_right - source_left,
+            source_bottom - source_top,
+        ),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +130,7 @@ struct FrameParams<'a> {
     layout: &'a Layout,
     alpha_bg: AlphaBackground,
     draw_offset_x: f32,
+    ui_scale: f32,
 }
 
 struct FrameResult {
@@ -135,7 +211,13 @@ impl D2DRenderer {
                 height: (rc.bottom - rc.top) as u32,
             };
 
-            let rt_props = D2D1_RENDER_TARGET_PROPERTIES::default();
+            // 既定のDPI 0はシステムDPIになり、100%以外では座標がDIPとして拡大される。 (pyfltr: allow-comment)
+            // マウス座標・パネル幅・画像の画素と単位をそろえるため、96に固定して物理ピクセルで描く。 (pyfltr: allow-comment)
+            let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
             let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
                 hwnd,
                 pixelSize: size,
@@ -181,6 +263,7 @@ impl D2DRenderer {
             layout: &self.layout,
             alpha_bg: self.alpha_bg,
             draw_offset_x: self.draw_offset_x,
+            ui_scale: crate::ui::window::dpi_scale(self.hwnd),
         };
         let frame = unsafe { target.draw_frame(&params) };
         self.last_draw_rect = frame.draw_rect;
@@ -314,10 +397,21 @@ impl TargetResources {
         unsafe {
             self.draw_alpha_background(draw_rect, params.alpha_bg)?;
 
-            let target_w = (draw_rect.width as u32).max(1);
-            let target_h = (draw_rect.height as u32).max(1);
-            let bitmap = self.get_prescaled_bitmap(img, target_w, target_h)?;
-            self.draw_bitmap(&bitmap, draw_rect);
+            let size = self.render_target.GetSize();
+            let viewport = (params.draw_offset_x, 0.0, size.width, size.height);
+            match visibility(draw_rect, viewport, img.width, img.height) {
+                Visibility::Full => {
+                    let target_w = (draw_rect.width as u32).max(1);
+                    let target_h = (draw_rect.height as u32).max(1);
+                    let bitmap = self.get_prescaled_bitmap(img, target_w, target_h)?;
+                    self.draw_bitmap(&bitmap, draw_rect);
+                }
+                Visibility::Partial(region) => {
+                    let bitmap = self.get_region_bitmap(img, &region)?;
+                    self.draw_bitmap(&bitmap, &region.dest);
+                }
+                Visibility::Hidden => {}
+            }
 
             let scale = draw_rect.width / img.width as f32;
             if scale >= 8.0 {
@@ -325,7 +419,13 @@ impl TargetResources {
             }
 
             if let Some(sel_rect) = params.selection_rect {
-                self.draw_selection_overlay(sel_rect, draw_rect, img.width, img.height);
+                self.draw_selection_overlay(
+                    sel_rect,
+                    draw_rect,
+                    img.width,
+                    img.height,
+                    params.ui_scale,
+                );
             }
             Ok(())
         }
@@ -354,6 +454,7 @@ impl TargetResources {
 
         if let Some(ref entry) = self.prescaled
             && entry.source_key == key
+            && entry.region.is_none()
             && entry.width == target_width
             && entry.height == target_height
         {
@@ -405,12 +506,50 @@ impl TargetResources {
             source_key: key,
             width: target_width,
             height: target_height,
+            region: None,
+            bitmap: bitmap.clone(),
+        });
+        Ok(bitmap)
+    }
+
+    unsafe fn get_region_bitmap(
+        &mut self,
+        image: &DecodedImage,
+        region: &VisibleRegion,
+    ) -> Result<ID2D1Bitmap> {
+        let key = image.data.as_ptr() as usize;
+        if let Some(ref entry) = self.prescaled
+            && entry.source_key == key
+            && entry.region.as_ref() == Some(region)
+        {
+            return Ok(entry.bitmap.clone());
+        }
+        let data = fir_resize_region(&image.data, image.width, image.height, region)?;
+        let scaled = DecodedImage {
+            data,
+            width: region.width,
+            height: region.height,
+        };
+        let bitmap = unsafe { self.create_bitmap_from_image(&scaled)? };
+        self.prescaled = Some(PrescaledEntry {
+            source_key: key,
+            width: region.width,
+            height: region.height,
+            region: Some(*region),
             bitmap: bitmap.clone(),
         });
         Ok(bitmap)
     }
 
     unsafe fn create_bitmap_from_image(&self, image: &DecodedImage) -> Result<ID2D1Bitmap> {
+        let max_size = unsafe { self.render_target.GetMaximumBitmapSize() };
+        if image.width > max_size || image.height > max_size {
+            anyhow::bail!(
+                "画像が大きすぎて描画できない ({}×{}、描画できるのは1辺{max_size}ピクセルまで)",
+                image.width,
+                image.height
+            );
+        }
         let bgra_data = rgba_to_premultiplied_bgra(&image.data);
 
         let size = D2D_SIZE_U {
@@ -618,6 +757,7 @@ impl TargetResources {
         draw_rect: &DrawRect,
         img_width: u32,
         img_height: u32,
+        ui_scale: f32,
     ) {
         unsafe {
             let (left, top) = selection::image_to_screen(
@@ -650,7 +790,7 @@ impl TargetResources {
                 self.render_target.DrawRectangle(
                     std::ptr::from_ref(&rect_outer),
                     &black_brush,
-                    2.0,
+                    2.0 * ui_scale,
                     None,
                 );
             }
@@ -667,12 +807,12 @@ impl TargetResources {
                 self.render_target.DrawRectangle(
                     std::ptr::from_ref(&rect_outer),
                     &white_brush,
-                    1.0,
+                    1.0 * ui_scale,
                     None,
                 );
 
                 let handles = selection::handle_positions(sel_rect);
-                let hs = HANDLE_DRAW_SIZE;
+                let hs = HANDLE_DRAW_SIZE * ui_scale;
                 for (_kind, hx, hy) in &handles {
                     let (sx, sy) =
                         selection::image_to_screen(*hx, *hy, draw_rect, img_width, img_height);
@@ -721,6 +861,31 @@ fn fir_resize(
     let options = fr::ResizeOptions::new().resize_alg(resize_alg);
     let mut resizer = fr::Resizer::new();
     resizer
+        .resize(&src_image, &mut dst_image, &options)
+        .context("画像リサイズ失敗")?;
+    Ok(dst_image.into_vec())
+}
+
+/// 元画像の`region.source`の範囲を`region`の寸法へ拡縮する。拡大はLanczos3、縮小はMitchellを使う。 (pyfltr: allow-comment)
+fn fir_resize_region(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    region: &VisibleRegion,
+) -> Result<Vec<u8>> {
+    let src_image = fr::images::ImageRef::new(src_w, src_h, src, fr::PixelType::U8x4)
+        .context("リサイズ用ソース画像作成失敗")?;
+    let mut dst_image = fr::images::Image::new(region.width, region.height, fr::PixelType::U8x4);
+    let (left, top, width, height) = region.source;
+    let filter = if f64::from(region.width) >= width {
+        fr::FilterType::Lanczos3
+    } else {
+        fr::FilterType::Mitchell
+    };
+    let options = fr::ResizeOptions::new()
+        .resize_alg(fr::ResizeAlg::Convolution(filter))
+        .crop(left, top, width, height);
+    fr::Resizer::new()
         .resize(&src_image, &mut dst_image, &options)
         .context("画像リサイズ失敗")?;
     Ok(dst_image.into_vec())
@@ -816,6 +981,117 @@ mod tests {
             renderer.draw(Some(&image), None).unwrap(),
             DrawOutcome::Drawn
         );
+    }
+
+    #[test]
+    fn render_target_uses_physical_pixels() {
+        let window = HiddenWindow::new();
+        let renderer = D2DRenderer::new(window.0, &DisplayConfig::default()).unwrap();
+        let target = &renderer.target.as_ref().unwrap().render_target;
+        let (mut dpi_x, mut dpi_y) = (0.0, 0.0);
+        unsafe { target.GetDpi(&raw mut dpi_x, &raw mut dpi_y) };
+        assert_eq!((dpi_x, dpi_y), (96.0, 96.0));
+        let pixel = unsafe { target.GetPixelSize() };
+        let size = unsafe { target.GetSize() };
+        assert_eq!(
+            (size.width, size.height),
+            (pixel.width as f32, pixel.height as f32)
+        );
+    }
+
+    #[test]
+    fn huge_zoom_draws_only_visible_region() {
+        let window = HiddenWindow::new();
+        let config = DisplayConfig::default();
+        let mut renderer = D2DRenderer::new(window.0, &config).unwrap();
+        renderer.resize(320, 240).unwrap();
+        let image = DecodedImage {
+            data: [10, 200, 30, 255].repeat(600 * 400),
+            width: 600,
+            height: 400,
+        };
+        renderer.layout.mode = super::super::layout::DisplayMode::Fixed(64.0);
+        assert_eq!(
+            renderer.draw(Some(&image), None).unwrap(),
+            DrawOutcome::Drawn
+        );
+        let entry = renderer
+            .target
+            .as_ref()
+            .unwrap()
+            .prescaled
+            .as_ref()
+            .unwrap();
+        assert!(entry.region.is_some());
+        assert!(entry.width <= 320 && entry.height <= 240);
+    }
+
+    #[test]
+    fn visibility_full_partial_and_hidden() {
+        let viewport = (40.0, 0.0, 240.0, 100.0);
+        let inside = DrawRect {
+            x: 50.0,
+            y: 10.0,
+            width: 100.0,
+            height: 50.0,
+        };
+        assert_eq!(visibility(&inside, viewport, 10, 5), Visibility::Full);
+
+        let zoomed = DrawRect {
+            x: -860.0,
+            y: -450.0,
+            width: 2000.0,
+            height: 1000.0,
+        };
+        let Visibility::Partial(region) = visibility(&zoomed, viewport, 20, 10) else {
+            panic!("partial expected");
+        };
+        assert_eq!(
+            region.dest,
+            DrawRect {
+                x: 40.0,
+                y: 0.0,
+                width: 200.0,
+                height: 100.0
+            }
+        );
+        assert_eq!((region.width, region.height), (200, 100));
+        assert_eq!(region.source, (9.0, 4.5, 2.0, 1.0));
+
+        let left_of_panel = DrawRect {
+            x: 0.0,
+            y: 0.0,
+            width: 30.0,
+            height: 30.0,
+        };
+        assert_eq!(
+            visibility(&left_of_panel, viewport, 3, 3),
+            Visibility::Hidden
+        );
+    }
+
+    #[test]
+    fn fir_resize_region_keeps_uniform_color() {
+        let src = [200, 40, 80, 255].repeat(20 * 10);
+        let region = VisibleRegion {
+            dest: DrawRect {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 100.0,
+            },
+            width: 200,
+            height: 100,
+            source: (9.0, 4.5, 2.0, 1.0),
+        };
+        let result = fir_resize_region(&src, 20, 10, &region).unwrap();
+        assert_eq!(result.len(), 200 * 100 * 4);
+        assert!(result.chunks_exact(4).all(|pixel| {
+            pixel
+                .iter()
+                .zip([200u8, 40, 80, 255])
+                .all(|(a, b)| a.abs_diff(b) <= 1)
+        }));
     }
 
     #[test]

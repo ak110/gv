@@ -65,6 +65,14 @@ pub fn set_window_data<T>(hwnd: HWND, data: *mut T) {
     }
 }
 
+/// ウィンドウのあるモニターの表示スケール（100%で1.0）。描画とマウス座標は物理ピクセルで扱い、 (pyfltr: allow-comment)
+/// 選択ハンドルなどの見た目の大きさだけをこの倍率で拡縮する。 (pyfltr: allow-comment)
+pub fn dpi_scale(hwnd: HWND) -> f32 {
+    // SAFETY: GetDpiForWindowはハンドルだけを受け取り、無効なハンドルには0を返す。 (pyfltr: allow-comment)
+    let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
 pub fn get_client_size(hwnd: HWND) -> (u32, u32) {
     unsafe {
         let mut rc = std::mem::zeroed();

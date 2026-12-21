@@ -1,7 +1,26 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MonitorFromWindow};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// 矩形に最も近いモニターの全体の矩形。 (pyfltr: allow-comment)
+pub fn monitor_rect_of(
+    rect: &windows::Win32::Foundation::RECT,
+) -> Option<windows::Win32::Foundation::RECT> {
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: rectとmiは呼び出しの間生存し、miのcbSizeは構造体の大きさを示す。 (pyfltr: allow-comment)
+    unsafe {
+        let monitor = MonitorFromRect(std::ptr::from_ref(rect), MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, std::ptr::from_mut(&mut mi))
+            .as_bool()
+            .then_some(mi.rcMonitor)
+    }
+}
 
 pub struct FullscreenState {
     is_fullscreen: bool,
