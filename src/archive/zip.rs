@@ -40,17 +40,18 @@ impl ZipHandler {
         if entry.compression() == zip::CompressionMethod::Stored {
             let start = entry.data_start().context("データ開始位置の取得に失敗")?;
             let size = entry.compressed_size();
-            super::check_declared_size(size, &entry_label(&entry))?;
+            let name = entry_label(&entry);
             drop(entry);
-            return start
+            let data = start
                 .checked_add(size)
                 .and_then(|end| {
                     buffer.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
                 })
-                .map(<[u8]>::to_vec)
                 .with_context(|| {
                     format!("エントリのデータ範囲がアーカイブの外を指している: index={index}")
-                });
+                })?;
+            super::check_declared_size(size, &name)?;
+            return Ok(data.to_vec());
         }
 
         let size = entry.size();
