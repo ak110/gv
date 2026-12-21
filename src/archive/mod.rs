@@ -150,7 +150,30 @@ impl ArchiveManager {
     }
 }
 
+/// `Path::join`は絶対パスやドライブ指定（`C:x`）で結合先を置き換えるため、展開先の外へ出ない1要素の名前にする。 (pyfltr: allow-comment)
+fn sanitize_file_name(name: &str) -> std::borrow::Cow<'_, str> {
+    const INVALID: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    if name.is_empty() || name == "." || name == ".." {
+        return std::borrow::Cow::Borrowed("_");
+    }
+    if name.contains(|c: char| INVALID.contains(&c) || c.is_control()) {
+        return std::borrow::Cow::Owned(
+            name.chars()
+                .map(|c| {
+                    if INVALID.contains(&c) || c.is_control() {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect(),
+        );
+    }
+    std::borrow::Cow::Borrowed(name)
+}
+
 pub fn resolve_filename(target_dir: &Path, original_name: &str) -> std::path::PathBuf {
+    let original_name = &*sanitize_file_name(original_name);
     let path = target_dir.join(original_name);
     if !path.exists() {
         return path;
@@ -241,6 +264,15 @@ mod tests {
         assert_eq!(extract_filename("folder\\image.png"), "image.png");
         assert_eq!(extract_filename("image.bmp"), "image.bmp");
         assert_eq!(extract_filename(""), "");
+    }
+
+    #[test]
+    fn resolve_filename_stays_in_target_dir() {
+        let dir = crate::test_helpers::TempDir::new("resolve_fn_escape");
+        assert_eq!(resolve_filename(&dir, "C:evil.png"), dir.join("C_evil.png"));
+        assert_eq!(resolve_filename(&dir, "a/b\\c.png"), dir.join("a_b_c.png"));
+        assert_eq!(resolve_filename(&dir, ".."), dir.join("_"));
+        assert_eq!(resolve_filename(&dir, ""), dir.join("_"));
     }
 
     #[test]

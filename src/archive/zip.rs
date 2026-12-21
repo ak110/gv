@@ -8,6 +8,13 @@ use anyhow::{Context as _, Result};
 use super::{ArchiveHandler, extract_filename};
 use crate::extension_registry::ExtensionRegistry;
 
+/// サイズ欄は検証されない記載値のため、壊れたZIPの巨大な値で確保に失敗して異常終了しないよう事前確保だけを抑える。 (pyfltr: allow-comment)
+const MAX_INITIAL_CAPACITY: u64 = 64 * 1024 * 1024;
+
+fn initial_capacity(declared_size: u64) -> usize {
+    usize::try_from(declared_size.min(MAX_INITIAL_CAPACITY)).unwrap_or(0)
+}
+
 pub(super) const EXTENSIONS: &[&str] = &[".zip", ".cbz"];
 
 pub struct ZipHandler {
@@ -38,13 +45,21 @@ impl ZipHandler {
             .with_context(|| format!("エントリが見つからない: index={index}"))?;
 
         if entry.compression() == zip::CompressionMethod::Stored {
-            let start = entry.data_start().context("データ開始位置の取得に失敗")? as usize;
-            let size = entry.size() as usize;
+            let start = entry.data_start().context("データ開始位置の取得に失敗")?;
+            let size = entry.compressed_size();
             drop(entry);
-            return Ok(buffer[start..start + size].to_vec());
+            return start
+                .checked_add(size)
+                .and_then(|end| {
+                    buffer.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)
+                })
+                .map(<[u8]>::to_vec)
+                .with_context(|| {
+                    format!("エントリのデータ範囲がアーカイブの外を指している: index={index}")
+                });
         }
 
-        let mut data = Vec::with_capacity(entry.size() as usize);
+        let mut data = Vec::with_capacity(initial_capacity(entry.size()));
         entry.read_to_end(&mut data)?;
         Ok(data)
     }
@@ -57,7 +72,7 @@ impl ZipHandler {
         let mut entry = archive
             .by_index(index as usize)
             .with_context(|| format!("エントリが見つからない: index={index}"))?;
-        let mut data = Vec::with_capacity(entry.size() as usize);
+        let mut data = Vec::with_capacity(initial_capacity(entry.size()));
         entry.read_to_end(&mut data)?;
         Ok(data)
     }
@@ -237,6 +252,27 @@ mod tests {
         let buffer = create_test_zip_buffer(&[("img.jpg", b"stored-data")]);
         let data = ZipHandler::read_entry_from_buffer_at(&buffer, 0).unwrap();
         assert_eq!(data, b"stored-data");
+    }
+
+    #[test]
+    fn read_entry_from_buffer_at_stored_rejects_size_beyond_buffer() {
+        let mut buffer = create_test_zip_buffer(&[("img.jpg", b"stored-data")]);
+        let central = buffer
+            .windows(4)
+            .position(|w| w == [0x50, 0x4b, 0x01, 0x02])
+            .unwrap();
+        for offset in [20, 24] {
+            buffer[central + offset..central + offset + 4]
+                .copy_from_slice(&0x7fff_ffffu32.to_le_bytes());
+        }
+        let error = ZipHandler::read_entry_from_buffer_at(&buffer, 0).unwrap_err();
+        assert!(format!("{error:#}").contains("アーカイブの外"), "{error:#}");
+    }
+
+    #[test]
+    fn initial_capacity_is_capped() {
+        assert_eq!(initial_capacity(10), 10);
+        assert_eq!(initial_capacity(u64::MAX), MAX_INITIAL_CAPACITY as usize);
     }
 
     #[test]
