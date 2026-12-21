@@ -1,7 +1,7 @@
-//! DIB（BITMAPINFOHEADER系のヘッダー、色テーブル、ピクセル列）をRGBAへ変換する。
-//!
-//! Susieプラグインとクリップボードから受け取るDIBは外部のプログラムが作るため、
-//! 寸法・ヘッダー長・色テーブルの数・ピクセル列の長さを受け取ったバイト列の範囲で検査してから読む。
+//! DIB（BITMAPINFOHEADER系のヘッダー、色テーブル、ピクセル列）をRGBAへ変換する。 (pyfltr: allow-comment)
+//! (pyfltr: allow-comment)
+//! Susieプラグインとクリップボードから受け取るDIBは外部のプログラムが作るため、 (pyfltr: allow-comment)
+//! 寸法・ヘッダー長・色テーブルの数・ピクセル列の長さを受け取ったバイト列の範囲で検査してから読む。 (pyfltr: allow-comment)
 
 use anyhow::{Context as _, Result, bail};
 
@@ -14,13 +14,13 @@ const INFO_HEADER_SIZE: usize = 40;
 const V4_HEADER_SIZE: usize = 108;
 const ALPHA_MASK_OFFSET: usize = 52;
 
-/// アルファの有無をヘッダーで宣言しない32bitのDIB（BITMAPINFOHEADERのBI_RGB・BI_BITFIELDS）で、
-/// 各画素の4バイト目をどう扱うか。
+/// アルファの有無をヘッダーで宣言しない32bitのDIB（BITMAPINFOHEADERのBI_RGB・BI_BITFIELDS）で、 (pyfltr: allow-comment)
+/// 各画素の4バイト目をどう扱うか。 (pyfltr: allow-comment)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndeclaredAlpha {
-    /// 仕様どおり予約領域とみなし、不透明にする。
+    /// 仕様どおり予約領域とみなし、不透明にする。 (pyfltr: allow-comment)
     Opaque,
-    /// アルファとして使う。Susieプラグインは宣言せずにアルファを入れて返すことがある。
+    /// アルファとして使う。Susieプラグインは宣言せずにアルファを入れて返すことがある。 (pyfltr: allow-comment)
     FourthByte,
 }
 
@@ -83,7 +83,7 @@ impl Header {
         })
     }
 
-    /// BITMAPINFOHEADERのビットフィールドはヘッダーの直後に置かれ、V4以降はヘッダー内に含まれる。
+    /// BITMAPINFOHEADERのビットフィールドはヘッダーの直後に置かれ、V4以降はヘッダー内に含まれる。 (pyfltr: allow-comment)
     fn color_table_offset(&self) -> usize {
         if self.size == INFO_HEADER_SIZE {
             match self.compression {
@@ -147,14 +147,14 @@ fn read_i32(data: &[u8], offset: usize) -> i32 {
     read_u32(data, offset).cast_signed()
 }
 
-/// ヘッダーと色テーブルを`info`、ピクセル列を`bits`として別々に受け取ったDIBを変換する。
+/// ヘッダーと色テーブルを`info`、ピクセル列を`bits`として別々に受け取ったDIBを変換する。 (pyfltr: allow-comment)
 pub fn dib_to_rgba(info: &[u8], bits: &[u8], undeclared: UndeclaredAlpha) -> Result<DecodedImage> {
     let header = Header::parse(info)?;
     let palette = header.palette(info)?;
     convert(&header, &palette, bits, undeclared)
 }
 
-/// ヘッダー、色テーブル、ピクセル列が連続するDIB（クリップボードの`CF_DIB`）を変換する。
+/// ヘッダー、色テーブル、ピクセル列が連続するDIB（クリップボードの`CF_DIB`）を変換する。 (pyfltr: allow-comment)
 pub fn packed_dib_to_rgba(data: &[u8], undeclared: UndeclaredAlpha) -> Result<DecodedImage> {
     let header = Header::parse(data)?;
     let palette = header.palette(data)?;
@@ -227,7 +227,7 @@ fn convert(
                 bit_count => {
                     let per_byte = 8 / bit_count as usize;
                     let shift = 8 - bit_count as usize * (x % per_byte + 1);
-                    let mask = (1u8 << bit_count) - 1;
+                    let mask = ((1u16 << bit_count) - 1) as u8;
                     let index = (src_row[x / per_byte] >> shift) & mask;
                     (
                         palette.get(index as usize).copied().unwrap_or([0, 0, 0]),
@@ -272,7 +272,7 @@ mod tests {
         info[32..36].copy_from_slice(&colors.to_le_bytes());
     }
 
-    /// 32bitの1×2画素（上段が赤で4バイト目`top_alpha`、下段が緑で4バイト目`bottom_alpha`）のボトムアップのピクセル列。
+    /// 32bitの1×2画素（上段が赤で4バイト目`top_alpha`、下段が緑で4バイト目`bottom_alpha`）のボトムアップのピクセル列。 (pyfltr: allow-comment)
     fn bits32(top_alpha: u8, bottom_alpha: u8) -> Vec<u8> {
         vec![0, 255, 0, bottom_alpha, 0, 0, 255, top_alpha]
     }
