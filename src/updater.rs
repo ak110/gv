@@ -220,6 +220,8 @@ fn extract_files_from_zip(
 ///   DBCSトレイルバイトが特殊文字と誤認されるため `goto` で制御する
 /// - 作業フォルダの削除は最後の行で`rmdir`と`exit 0`を連結する。
 ///   自身を削除した後にバッチへ戻らず、所有するcmd.exeを終了する。
+/// - バッチは作業フォルダをカレントディレクトリにして起動する。新しいgvを起動する前に`%TEMP%`へ移り、
+///   新しいgvが作業フォルダをカレントディレクトリとして持たないようにする。
 fn generate_update_batch(
     batch_path: &std::path::Path,
     update_exe: &std::path::Path,
@@ -339,8 +341,8 @@ goto copy_extra
 :update_done
 echo.
 echo 更新が完了しました。ぐらびゅ を起動します...
-start "" "{target}"
 cd /d "%TEMP%"
+start "" "{target}"
 rmdir /s /q "{work}" & exit 0
 "#,
         pid = pid,
@@ -370,14 +372,21 @@ fn launch_batch(batch_path: &std::path::Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
+    // 作業フォルダをカレントディレクトリにして、バッチの実行中は起動時の古い一時フォルダの削除で消されないようにする。 (pyfltr: allow-comment)
+    // バッチは自身を削除する直前に%TEMP%へ移る。 (pyfltr: allow-comment)
+    let work_dir = batch_path
+        .parent()
+        .context("更新用バッチの親ディレクトリ取得失敗")?;
     let result = std::process::Command::new("cmd.exe")
         .raw_arg(cmd_batch_args("/k", batch_path))
+        .current_dir(work_dir)
         .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
         .spawn();
 
     if result.is_err() {
         std::process::Command::new("cmd.exe")
             .raw_arg(cmd_batch_args("/k", batch_path))
+            .current_dir(work_dir)
             .spawn()
             .context("バッチスクリプト起動失敗")?;
     }

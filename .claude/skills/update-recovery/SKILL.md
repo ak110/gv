@@ -5,7 +5,7 @@ description: 生成された自己更新用バッチの実行ファイルの退�
 verifies:
   - src/updater.rs
   - src/updater/exhaustive.rs
-verified-digest: b22c6221301c64c8447a3c6947093429d17ad35c8041c88c1852e6a68fa6c328
+verified-digest: a1027df61887ad2ff135116883a369ff3eeddcd7f1dd64e865ca4bbbb8768cf5
 ---
 
 # 自己更新の復旧可能性

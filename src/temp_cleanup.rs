@@ -2,7 +2,6 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER};
 use windows::Win32::System::Threading::OpenProcess;
@@ -62,20 +61,11 @@ pub fn create_paste_file(root: &Path) -> io::Result<(PathBuf, File)> {
     }
 }
 
-/// 更新の作業フォルダは作成したgvの終了後に更新用バッチが使い、最後にバッチ自身が削除する。 (pyfltr: allow-comment)
-/// バッチの`pause`中や新しいgvの起動直後に消さないよう、作成したプロセスの生死でなく古さで判定する。 (pyfltr: allow-comment)
-const UPDATE_DIR_RETENTION: Duration = Duration::from_hours(24);
-
 pub fn cleanup_orphaned_temp_dirs() {
-    cleanup_in(
-        &std::env::temp_dir(),
-        std::process::id(),
-        is_process_alive,
-        SystemTime::now(),
-    );
+    cleanup_in(&std::env::temp_dir(), std::process::id(), is_process_alive);
 }
 
-fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool, now: SystemTime) {
+fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -89,34 +79,31 @@ fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool, now: Sys
             continue;
         };
 
-        if pid == my_pid {
+        if pid == my_pid || is_alive(pid) {
             continue;
         }
 
+        let path = entry.path();
         if purpose == TempPurpose::Update {
-            if !is_older_than(&entry, now, UPDATE_DIR_RETENTION) {
-                continue;
-            }
-        } else if is_alive(pid) {
-            continue;
-        }
-
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+            remove_unused_update_dir(&path);
+        } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(path);
         } else {
-            let _ = std::fs::remove_file(entry.path());
+            let _ = std::fs::remove_file(path);
         }
     }
 }
 
-/// 更新時刻を読めない場合は使用中の可能性を残して古くないとみなす。 (pyfltr: allow-comment)
-fn is_older_than(entry: &std::fs::DirEntry, now: SystemTime, age: Duration) -> bool {
-    entry
-        .metadata()
-        .and_then(|metadata| metadata.modified())
-        .ok()
-        .and_then(|modified| now.duration_since(modified).ok())
-        .is_some_and(|elapsed| elapsed >= age)
+/// 更新の作業フォルダは、作成したgvの終了後も更新用バッチがカレントディレクトリとして使う。 (pyfltr: allow-comment)
+/// カレントディレクトリとして使われているフォルダは名前を変えられないため、名前を変えられた時だけ使われていないとみなして削除する。 (pyfltr: allow-comment)
+/// 名前を変えた後はほかのgvから同じフォルダとして見えないため、削除の途中で別のプロセスが使い始めることもない。 (pyfltr: allow-comment)
+fn remove_unused_update_dir(path: &Path) {
+    let mut claimed = path.as_os_str().to_owned();
+    claimed.push(".removing");
+    let claimed = PathBuf::from(claimed);
+    if std::fs::rename(path, &claimed).is_ok() {
+        let _ = std::fs::remove_dir_all(&claimed);
+    }
 }
 
 fn parse_temp_name(name: &str) -> Option<(TempPurpose, u32)> {
@@ -216,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_removes_dead_resources_and_keeps_live_own_and_recent_update_resources() {
+    fn cleanup_removes_dead_resources_and_keeps_live_and_own_resources() {
         let root = crate::test_helpers::TempDir::new("temp_cleanup");
         let own = std::process::id();
         let dead = u32::MAX;
@@ -225,11 +212,14 @@ mod tests {
         for (name, directory) in [
             (format!("gv_archive_{dead}_1"), true),
             (format!("gv_paste_{dead}_2.png"), false),
+            (format!("gv_update_{dead}_3"), true),
             (format!("gv3_archive_{dead}_4"), true),
+            (format!("gv_update_{dead}"), true),
         ] {
             let path = root.join(name);
             if directory {
                 std::fs::create_dir(&path).unwrap();
+                std::fs::write(path.join("update.bat"), b"orphan").unwrap();
             } else {
                 std::fs::write(&path, b"orphan").unwrap();
             }
@@ -249,47 +239,61 @@ mod tests {
                 preserved.push(file);
             }
         }
-        // 作成したgvの終了後に更新用バッチが使っている作業フォルダ。 (pyfltr: allow-comment)
-        for name in [format!("gv_update_{dead}_3"), format!("gv_update_{dead}")] {
-            let path = root.join(name);
-            std::fs::create_dir(&path).unwrap();
-            let file = path.join("update.bat");
-            std::fs::write(&file, b"owned").unwrap();
-            preserved.push(file);
-        }
         let unrelated = root.join("other_4294967295_0");
         std::fs::write(&unrelated, b"unrelated").unwrap();
-        cleanup_in(&root, own, |pid| pid == live, SystemTime::now());
+        cleanup_in(&root, own, |pid| pid == live);
         assert!(removed.iter().all(|path| !path.exists()));
         for file in preserved {
             assert_eq!(std::fs::read(file).unwrap(), b"owned");
         }
         assert_eq!(std::fs::read(unrelated).unwrap(), b"unrelated");
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".removing"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 
     #[test]
-    fn cleanup_removes_stale_update_dirs_regardless_of_process_and_keeps_own() {
-        let root = crate::test_helpers::TempDir::new("temp_cleanup_stale_update");
+    fn cleanup_keeps_update_dir_used_as_current_directory_until_released() {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let root = crate::test_helpers::TempDir::new("temp_cleanup_in_use");
         let own = std::process::id();
-        let dead = u32::MAX;
-        let live = own.wrapping_add(1);
-        let stale: Vec<_> = [dead, live]
-            .into_iter()
-            .map(|pid| {
-                let path = root.join(format!("gv_update_{pid}_0"));
-                std::fs::create_dir(&path).unwrap();
-                std::fs::write(path.join("update.bat"), b"stale").unwrap();
-                path
-            })
-            .collect();
-        let own_dir = root.join(format!("gv_update_{own}_0"));
-        std::fs::create_dir(&own_dir).unwrap();
-        let just_before = SystemTime::now() + UPDATE_DIR_RETENTION - Duration::from_mins(1);
-        cleanup_in(&root, own, |pid| pid == live, just_before);
-        assert!(stale.iter().all(|path| path.exists()));
-        let after = SystemTime::now() + UPDATE_DIR_RETENTION + Duration::from_mins(1);
-        cleanup_in(&root, own, |pid| pid == live, after);
-        assert!(stale.iter().all(|path| !path.exists()));
-        assert!(own_dir.is_dir());
+        let work = root.join(format!("gv_update_{}_0", u32::MAX));
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join("update.bat"), b"in use").unwrap();
+        // 更新用バッチのpause中と同じく、終了したgvが作った作業フォルダをcmd.exeがカレントディレクトリとして使う。 (pyfltr: allow-comment)
+        // 子プロセスを作らない内部コマンドだけで待たせるため、標準入力を開いたままの対話モードで止める。 (pyfltr: allow-comment)
+        let mut batch = std::process::Command::new("cmd.exe")
+            .arg("/q")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .current_dir(&work)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        // 子の初期化でカレントディレクトリが開かれてから試すため、応答を1行受け取る。 (pyfltr: allow-comment)
+        {
+            use std::io::{BufRead as _, Write as _};
+            writeln!(batch.stdin.as_mut().unwrap(), "echo ready").unwrap();
+            let mut reader = std::io::BufReader::new(batch.stdout.as_mut().unwrap());
+            let mut line = String::new();
+            while !line.contains("ready") {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+        }
+        cleanup_in(&root, own, |_| false);
+        let kept = std::fs::read(work.join("update.bat"));
+        batch.kill().unwrap();
+        batch.wait().unwrap();
+        assert_eq!(kept.unwrap(), b"in use");
+
+        cleanup_in(&root, own, |_| false);
+        assert!(!work.exists());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
     }
 }
