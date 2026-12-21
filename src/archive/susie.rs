@@ -53,12 +53,11 @@ impl ArchiveHandler for SusieArchiveHandler {
                 continue;
             }
 
-            // ほかの形式と同じ上限を、記載された大きさと実際に受け取った大きさの両方へ当てる。 (pyfltr: allow-comment)
+            // ほかの形式と同じ上限を、記載された大きさと、プラグインが返した大きさ（get_file_to_memoryの中で複製前に検査）の両方へ当てる。 (pyfltr: allow-comment)
             super::check_declared_size(entry.filesize, &raw_filename)?;
             let position = { entry.position };
             match locked.get_file_to_memory(&path_str, position) {
                 Ok(data) => {
-                    super::check_declared_size(data.len() as u64, &raw_filename)?;
                     let out_path = resolve_filename(target_dir, filename);
                     if std::fs::write(&out_path, &data).is_ok() {
                         let timestamp = { entry.timestamp };
@@ -71,6 +70,9 @@ impl ArchiveHandler for SusieArchiveHandler {
                         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                         results.push((out_path, raw_filename, modified));
                     }
+                }
+                Err(e) if e.is::<super::EntryTooLarge>() => {
+                    return Err(e.context(format!("エントリ: {raw_filename}")));
                 }
                 Err(e) => {
                     eprintln!("Susieアーカイブエントリ展開失敗: {filename}: {e}");

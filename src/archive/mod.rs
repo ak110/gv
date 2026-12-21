@@ -23,6 +23,18 @@ fn initial_capacity(declared_size: u64) -> usize {
     usize::try_from(declared_size.min(MAX_INITIAL_CAPACITY)).unwrap_or(0)
 }
 
+/// 展開後の大きさが上限を超えたエントリ。ほかの失敗と区別して、エントリを飛ばさずアーカイブ全体のエラーとして伝える。 (pyfltr: allow-comment)
+#[derive(Debug)]
+pub(crate) struct EntryTooLarge(String);
+
+impl std::fmt::Display for EntryTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EntryTooLarge {}
+
 fn entry_too_large(entry_name: &str, limit: u64) -> anyhow::Error {
     const GIB: u64 = 1 << 30;
     let limit = if limit >= GIB && limit.is_multiple_of(GIB) {
@@ -30,7 +42,9 @@ fn entry_too_large(entry_name: &str, limit: u64) -> anyhow::Error {
     } else {
         format!("{limit}バイト")
     };
-    anyhow::anyhow!("展開後の大きさが上限の{limit}を超えるエントリは開けない: {entry_name}")
+    anyhow::Error::new(EntryTooLarge(format!(
+        "展開後の大きさが上限の{limit}を超えるエントリは開けない: {entry_name}"
+    )))
 }
 
 /// 記載された大きさと実際に展開した大きさの両方を`MAX_ENTRY_SIZE`と比べる。記載値は偽れるため、読む量も上限+1バイトで打ち切る。 (pyfltr: allow-comment)
@@ -311,6 +325,7 @@ mod tests {
         assert!(check_declared_size(MAX_ENTRY_SIZE, "a.png").is_ok());
         let error = check_declared_size(MAX_ENTRY_SIZE + 1, "a.png").unwrap_err();
         assert!(format!("{error:#}").contains("1GiB"), "{error:#}");
+        assert!(error.is::<EntryTooLarge>());
     }
 
     #[test]

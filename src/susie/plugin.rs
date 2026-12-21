@@ -293,8 +293,12 @@ impl SusiePlugin {
 
         let handle = hlocal_from_isize(h_dest);
         let _guard = HLocalGuard(handle);
-        let data = with_local_bytes(handle, <[u8]>::to_vec)
-            .with_context(|| format!("GetFileの結果を読めない: {archive_path}"))?;
+        // 複製の前に、プラグインが返した大きさを展開量の上限と比べる。 (pyfltr: allow-comment)
+        let data = with_local_bytes(handle, |bytes| {
+            crate::archive::check_declared_size(bytes.len() as u64, archive_path)
+                .map(|()| bytes.to_vec())
+        })
+        .with_context(|| format!("GetFileの結果を読めない: {archive_path}"))??;
 
         if data.is_empty() {
             bail!("GetFile: データが空");
