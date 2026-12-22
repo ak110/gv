@@ -1,0 +1,74 @@
+name: Verify
+
+# 公開済みの配布版を操作して確かめる。手順は.claude/skills/verify/SKILL.mdにある。
+on:
+  push:
+    branches:
+      - "verify/**"
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      # mise等がGitHub APIを呼び出す際のレート制限（403）回避と、配布版の取得に使う。
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: uv
+          cache: false
+      - name: 配布版の取得
+        id: release
+        shell: pwsh
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if ($env:MESSAGE -cnotmatch '\Averify: (v[0-9]+\.[0-9]+\.[0-9]+)\s*\z') {
+            throw "確かめるバージョンを読み取れません。commitメッセージを「verify: v1.2.3」の形にしてpushし直してください。"
+          }
+          $tag = $Matches[1]
+          gh release download $tag --pattern "gv-$tag.zip" --dir run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive "run/gv-$tag.zip" run/app
+          Get-FileHash "run/gv-$tag.zip" | Format-List Algorithm, Hash
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+      # 追加できない時もほかの機能を確かめられるよう続行する。その場合、モニター間の移動は未確認として記録される。
+      - name: 仮想モニターの追加
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest https://www.amyuni.com/downloads/usbmmidd_v2.zip -OutFile run/usbmmidd.zip
+          $expected = "629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51"
+          $actual = (Get-FileHash run/usbmmidd.zip -Algorithm SHA256).Hash
+          if ($actual -ne $expected) {
+            throw "仮想モニターのドライバーが、確認済みの配布物と一致しません（SHA-256: $actual）。中身を確かめるまで実行せず、確かめた後に期待値を更新してください。"
+          }
+          Expand-Archive run/usbmmidd.zip run/usbmmidd
+          Set-Location run/usbmmidd/usbmmidd_v2
+          ./deviceinstaller64.exe install usbmmidd.inf usbmmidd
+          ./deviceinstaller64.exe enableidd 1
+          Start-Sleep 5
+      - name: 操作と観測
+        shell: pwsh
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: >-
+          mise exec -- uv run --no-project --script .claude/skills/verify/scripts/operate.py
+          --app run/app --tag $env:TAG --output run/evidence
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: evidence
+          path: run/evidence
+          retention-days: 3
