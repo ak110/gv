@@ -187,6 +187,16 @@ jobs:
       - name: Build verified dependencies
         run: mise run build
 
+      - name: Verify executable version information
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          $info = (Get-Item "target/release/ぐらびゅ.exe").VersionInfo
+          if ($info.ProductVersion -cne $env:VERSION -or $info.FileVersion -cne $env:VERSION -or $info.ProductName -cne "ぐらびゅ") {
+            throw "ぐらびゅ.exeのバージョン情報がリリース対象と一致しません（製品名: '$($info.ProductName)'、製品バージョン: '$($info.ProductVersion)'、ファイルバージョン: '$($info.FileVersion)'、期待するバージョン: '$env:VERSION'）。build.rsが埋め込む値を直し、CIの成功後にリリースし直してください。"
+          }
+
       - name: Create release archive
         shell: pwsh
         run: |

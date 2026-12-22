@@ -1,6 +1,12 @@
 fn main() {
     let mut res = winresource::WindowsResource::new();
-    res.set_resource_file("resources/gv.rc");
+    for (id, path) in [
+        ("1", "resources/icon1.ico"),
+        ("2", "resources/icon2.ico"),
+        ("3", "resources/icon3.ico"),
+    ] {
+        res.set_icon_with_id(path, id);
+    }
 
     let version = env!("CARGO_PKG_VERSION");
     let parts: Vec<u64> = version.split('.').filter_map(|s| s.parse().ok()).collect();
@@ -18,6 +24,9 @@ fn main() {
     res.set("LegalCopyright", "MIT License");
 
     if let Err(e) = res.compile() {
-        eprintln!("リソースコンパイル警告: {e}");
+        panic!(
+            "アイコンとバージョン情報を実行ファイルへ埋め込めません: {e}。\
+             この出力のRC Errorを確認し、WindowsではWindows SDKのrc.exe、Linuxではllvm-rcを使えるようにしてからビルドし直してください"
+        );
     }
 }
