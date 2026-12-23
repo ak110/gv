@@ -36,23 +36,28 @@ impl AppWindow {
                     return;
                 };
                 let result = app.write_current_image(format, &save_path);
-                if app
-                    .take_success("画像の出力", next_action::IMAGE_EXPORT, result.map(Some))
-                    .is_some()
+                if let Some(whole) =
+                    app.take_success("画像の出力", next_action::IMAGE_EXPORT, result.map(Some))
                 {
                     app.file_operation_directory.remember_file(&save_path);
+                    if whole {
+                        app.document.mark_current_edit_saved();
+                        app.update_title();
+                    }
                 }
             },
         );
     }
 
-    pub(super) fn write_current_image(&self, format: ExportFormat, path: &Path) -> Result<()> {
+    /// 選択範囲があればその部分だけを出力し、画像の全体を出力したかを返す。 (pyfltr: allow-comment)
+    pub(super) fn write_current_image(&self, format: ExportFormat, path: &Path) -> Result<bool> {
         let img = self
             .document
             .current_image()
             .context("出力する画像がありません")?;
         let target = crate::filter::transform::output_image(img, self.selection.current_rect());
-        write_image_to_path(target.width, target.height, &target.data, format, path)
+        write_image_to_path(target.width, target.height, &target.data, format, path)?;
+        Ok((target.width, target.height) == (img.width, img.height))
     }
 }
 #[derive(Copy, Clone)]

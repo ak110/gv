@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use super::discard::{self, confirm_discard};
 use super::{AppWindow, next_action};
 
 fn ensure_dir(dir: PathBuf) -> Result<PathBuf> {
@@ -39,6 +40,7 @@ fn confirm(
 impl AppWindow {
     pub(crate) fn check_for_update(&mut self) {
         let hwnd = self.hwnd;
+        let prompt = self.discard_all_prompt(discard::UPDATE);
         self.defer_modal(
             move || {
                 let prev_cursor = unsafe { SetCursor(LoadCursorW(None, IDC_WAIT).ok()) };
@@ -76,7 +78,7 @@ impl AppWindow {
                                 info.latest_version, info.current_version
                             ),
                             "更新する",
-                        );
+                        ) && confirm_discard(hwnd, prompt.as_ref());
 
                         if confirmed {
                             let prev = unsafe { SetCursor(LoadCursorW(None, IDC_WAIT).ok()) };

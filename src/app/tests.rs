@@ -141,6 +141,37 @@ fn modal_reentry_paints_resizes_and_skips_result_after_parent_destroy() {
 }
 
 #[test]
+fn document_events_wait_until_chained_modal_finishes() {
+    let dir = TempDir::new("modal_chain");
+    let path = dir.join("image.png");
+    write_png(&path, &solid_image(4, 4, [0, 0, 0, 255]));
+    let app = std::rc::Rc::new(TestApp::new());
+    app.open_image_file(&path);
+    let hwnd = app.hwnd();
+    let second_run = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (run_app, ran) = (std::rc::Rc::clone(&app), std::rc::Rc::clone(&second_run));
+    app.with_app(|state| {
+        state.document.reload();
+        state.defer_modal(
+            move || unsafe {
+                SendMessageW(hwnd, WM_DOCUMENT_EVENT, None, None);
+            },
+            move |state, ()| {
+                state.defer_modal(
+                    move || {
+                        assert!(!run_app.borrow().event_receiver.is_empty());
+                        ran.set(true);
+                    },
+                    |_, ()| {},
+                );
+            },
+        );
+    });
+    assert!(second_run.get());
+    assert!(app.borrow().event_receiver.is_empty());
+}
+
+#[test]
 fn modal_listview_text_notification_returns_label_within_buffer_limit() {
     use windows::Win32::UI::Controls::{
         LVIF_TEXT, LVITEMW, LVN_GETDISPINFOW, NMHDR, NMLVDISPINFOW,

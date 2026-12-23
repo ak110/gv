@@ -1,4 +1,4 @@
-use super::{AppWindow, next_action};
+use super::{AppWindow, discard, next_action};
 use crate::document::Document;
 
 impl AppWindow {
@@ -6,7 +6,7 @@ impl AppWindow {
         self.navigate_with_guard(Document::sort_navigate_forward);
     }
 
-    pub(crate) fn navigate_with_guard(&mut self, f: impl FnOnce(&mut Document)) {
+    pub(super) fn change_image(&mut self, f: impl FnOnce(&mut Document)) {
         self.before_image_change();
         self.carry_over_selection();
         f(&mut self.document);
@@ -34,7 +34,7 @@ impl AppWindow {
                 {
                     let index = (page.saturating_sub(1)).min(total - 1);
                     app.stop_slideshow();
-                    app.navigate_with_guard(|document| document.navigate_to(index));
+                    app.navigate_with_guard(move |document| document.navigate_to(index));
                 }
             },
         );
@@ -43,9 +43,14 @@ impl AppWindow {
 
 impl AppWindow {
     pub(super) fn before_image_change(&mut self) {
-        if self.document.has_unsaved_edit() {
+        if self.document.is_edited() {
             self.selection.deselect();
         }
+    }
+
+    pub(super) fn action_reload(&mut self) {
+        let prompt = self.discard_current_prompt(discard::RELOAD);
+        self.after_discard_confirmed(prompt, |app| app.change_image(Document::reload));
     }
 
     pub(super) fn action_shuffle_groups(&mut self) {
@@ -99,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn slideshow_keeps_unedited_selection_and_discards_edited_selection() {
+    fn slideshow_keeps_edit_and_only_unedited_selection() {
         let dir = TempDir::new("navigation_selection");
         for index in 0..2 {
             write_png(
@@ -126,13 +131,14 @@ mod tests {
         });
         app.with_app(super::super::AppWindow::on_slideshow_timer);
         assert!(!app.borrow().document.has_unsaved_edit());
+        assert!(app.borrow().document.has_any_unsaved_edit());
         assert!(app.borrow().selection.current_rect().is_none());
         assert_eq!(app.borrow().document.file_list().current_index(), Some(0));
         app.destroy();
     }
 
     #[test]
-    fn page_dialog_keeps_unedited_selection_and_discards_edited_selection() {
+    fn page_dialog_keeps_edit_and_only_unedited_selection() {
         let dir = TempDir::new("page_navigation_selection");
         for index in 0..2 {
             write_png(
@@ -164,6 +170,7 @@ mod tests {
         );
         assert_eq!(app.borrow().document.file_list().current_index(), Some(0));
         assert!(!app.borrow().document.has_unsaved_edit());
+        assert!(app.borrow().document.has_any_unsaved_edit());
         assert!(app.borrow().selection.current_rect().is_none());
         app.destroy();
     }

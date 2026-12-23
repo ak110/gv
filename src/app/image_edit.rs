@@ -161,7 +161,6 @@ impl AppWindow {
             self.selection.deselect();
             self.document.apply_edit(cropped);
             self.process_document_events();
-            self.update_title();
         }
     }
 }

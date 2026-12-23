@@ -20,11 +20,15 @@ impl AppWindow {
 
         let mut file_list_changed = false;
         let mut nav_changed_index: Option<usize> = None;
+        let mut image_changed = false;
         while let Ok(event) = self.event_receiver.try_recv() {
             match event {
-                crate::document::DocumentEvent::ImageReady => unsafe {
-                    let _ = InvalidateRect(Some(self.hwnd), None, false);
-                },
+                crate::document::DocumentEvent::ImageReady => {
+                    image_changed = true;
+                    unsafe {
+                        let _ = InvalidateRect(Some(self.hwnd), None, false);
+                    }
+                }
                 crate::document::DocumentEvent::NavigationChanged { index, .. } => {
                     nav_changed_index = Some(index);
                 }
@@ -42,10 +46,11 @@ impl AppWindow {
             let count = self.document.file_list().len();
             let panel = self.file_list_panel.clone();
             self.defer_ui(move || panel.update(count));
+        }
+        if file_list_changed || image_changed || nav_changed_index.is_some() {
             self.update_title();
         }
         if let Some(index) = nav_changed_index {
-            self.update_title();
             let panel = self.file_list_panel.clone();
             self.defer_ui(move || panel.set_selection(index));
         }
@@ -143,7 +148,7 @@ impl AppWindow {
                     if self.document.file_list().current_index() != Some(target) {
                         self.begin_user_operation();
                         self.stop_slideshow();
-                        self.navigate_with_guard(|document| document.navigate_to(target));
+                        self.navigate_with_guard(move |document| document.navigate_to(target));
                     }
                 }
                 LRESULT(0)

@@ -1,3 +1,4 @@
+use super::discard::{self, confirm_discard};
 use super::{AppWindow, next_action};
 use crate::bookmark::BOOKMARK_EXTENSION;
 
@@ -6,8 +7,12 @@ impl AppWindow {
         self.before_image_change();
         self.selection.deselect();
         let hwnd = self.hwnd;
+        let prompt = self.discard_all_prompt(discard::OPEN);
         self.defer_modal(
-            move || crate::ui::file_dialog::open_bookmark_dialog(hwnd),
+            move || {
+                crate::ui::file_dialog::open_bookmark_dialog(hwnd)
+                    .map(|path| path.filter(|_| confirm_discard(hwnd, prompt.as_ref())))
+            },
             |app, result| {
                 let Some(path) =
                     app.take_success("ブックマークの読み込み", next_action::BOOKMARK_LOAD, result)

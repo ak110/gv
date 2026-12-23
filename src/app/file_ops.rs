@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 
+use super::discard::{self, confirm_discard};
 use super::{AppWindow, next_action};
 use crate::image::DecodedImage;
 
@@ -109,8 +110,12 @@ impl AppWindow {
             return;
         };
         let hwnd = self.hwnd;
+        let prompt = self.discard_current_prompt(discard::DELETE);
         self.defer_modal(
             move || {
+                if !confirm_discard(hwnd, prompt.as_ref()) {
+                    return Ok(None);
+                }
                 crate::shell::file_operations::delete_to_recycle_bin(hwnd, &[&path])
                     .map(|done| done.then_some(()))
             },
@@ -120,7 +125,7 @@ impl AppWindow {
                     .take_success("ファイルの削除", next_action::FILE_DELETE, result)
                     .is_some()
                 {
-                    app.navigate_with_guard(crate::document::Document::remove_current_from_list);
+                    app.change_image(crate::document::Document::remove_current_from_list);
                 }
             },
         );
@@ -139,6 +144,7 @@ impl AppWindow {
         let initial_dir = self.file_operation_directory.initial(source.parent_dir());
         let default_name = source.default_save_name();
         let hwnd = self.hwnd;
+        let prompt = self.discard_current_prompt(discard::MOVE);
         self.defer_modal(
             move || {
                 crate::ui::file_dialog::save_file_dialog(
@@ -154,12 +160,13 @@ impl AppWindow {
                     },
                 )
                 .map(|dest| {
-                    dest.map(|dest| {
-                        let result =
-                            crate::shell::file_operations::move_single_file(hwnd, &path, &dest)
-                                .map(|done| done.then_some(()));
-                        (dest, result)
-                    })
+                    dest.filter(|_| confirm_discard(hwnd, prompt.as_ref()))
+                        .map(|dest| {
+                            let result =
+                                crate::shell::file_operations::move_single_file(hwnd, &path, &dest)
+                                    .map(|done| done.then_some(()));
+                            (dest, result)
+                        })
                 })
             },
             |app, result| {
@@ -172,9 +179,7 @@ impl AppWindow {
                         .is_some()
                     {
                         app.file_operation_directory.remember_file(&dest);
-                        app.navigate_with_guard(
-                            crate::document::Document::remove_current_from_list,
-                        );
+                        app.change_image(crate::document::Document::remove_current_from_list);
                     }
                 }
             },
@@ -276,8 +281,12 @@ impl AppWindow {
                 })
                 .collect();
             let hwnd = self.hwnd;
+            let prompt = self.discard_prompt(discard::DELETE, |index, _| targets.contains(&index));
             self.defer_modal(
                 move || {
+                    if !confirm_discard(hwnd, prompt.as_ref()) {
+                        return Ok(None);
+                    }
                     let refs: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
                     crate::shell::file_operations::delete_to_recycle_bin(hwnd, &refs)
                         .map(|done| done.then_some(()))
@@ -288,7 +297,7 @@ impl AppWindow {
                         .take_success("マークファイルの削除", next_action::MARKED_DELETE, result)
                         .is_some()
                     {
-                        app.navigate_with_guard(|document| {
+                        app.change_image(|document| {
                             document.remove_indices_from_list(&targets);
                         });
                     }
@@ -319,6 +328,11 @@ impl AppWindow {
             .file_operation_directory
             .initial(sources[0].parent_dir());
         let hwnd = self.hwnd;
+        let prompt = if copy {
+            None
+        } else {
+            self.discard_prompt(discard::MOVE, |index, _| targets.contains(&index))
+        };
         self.defer_modal(
             move || {
                 let result = crate::ui::file_dialog::select_folder_dialog(
@@ -331,21 +345,24 @@ impl AppWindow {
                     initial_dir.as_deref(),
                 )
                 .map(|dest| {
-                    dest.map(|dest| {
-                        let move_result = if copy {
-                            None
-                        } else {
-                            let paths: Vec<_> = sources
-                                .iter()
-                                .map(|source| source.file_path().expect("操作対象の通常ファイル"))
-                                .collect();
-                            Some(
-                                crate::shell::file_operations::move_files(hwnd, &paths, &dest)
-                                    .map(|done| done.then_some(())),
-                            )
-                        };
-                        (dest, move_result)
-                    })
+                    dest.filter(|_| confirm_discard(hwnd, prompt.as_ref()))
+                        .map(|dest| {
+                            let move_result = if copy {
+                                None
+                            } else {
+                                let paths: Vec<_> = sources
+                                    .iter()
+                                    .map(|source| {
+                                        source.file_path().expect("操作対象の通常ファイル")
+                                    })
+                                    .collect();
+                                Some(
+                                    crate::shell::file_operations::move_files(hwnd, &paths, &dest)
+                                        .map(|done| done.then_some(())),
+                                )
+                            };
+                            (dest, move_result)
+                        })
                 });
                 (sources, result)
             },
@@ -382,7 +399,7 @@ impl AppWindow {
                             .is_some()
                         {
                             app.file_operation_directory.remember_folder(&dest);
-                            app.navigate_with_guard(|document| {
+                            app.change_image(|document| {
                                 document.remove_indices_from_list(&targets);
                             });
                         }
@@ -420,13 +437,11 @@ impl AppWindow {
     }
 
     pub(crate) fn action_paste_image(&mut self) {
-        self.before_image_change();
-        self.selection.deselect();
         let hwnd = self.hwnd;
         self.defer_call(
             move || crate::clipboard::paste_image_from_clipboard(hwnd),
             |app, result| match result {
-                Ok(Some(image)) => app.open_pasted_image(&image),
+                Ok(Some(image)) => app.confirm_and_open_pasted_image(image),
                 Ok(None) => {}
                 Err(e) => app.show_error_title(
                     "貼り付けに失敗しました",
@@ -435,6 +450,14 @@ impl AppWindow {
                 ),
             },
         );
+    }
+
+    pub(super) fn confirm_and_open_pasted_image(&mut self, image: DecodedImage) {
+        let prompt = self.discard_all_prompt(discard::OPEN);
+        self.after_discard_confirmed(prompt, move |app| {
+            app.selection.deselect();
+            app.open_pasted_image(&image);
+        });
     }
 
     pub(super) fn open_pasted_image(&mut self, image: &DecodedImage) {

@@ -1,4 +1,5 @@
 pub(crate) mod container;
+mod edits;
 pub(crate) mod types;
 pub(crate) mod utils;
 
@@ -27,6 +28,7 @@ use crate::persistent_filter::{FilterOperation, PersistentFilter};
 use crate::prefetch::{PrefetchCoordinator, PrefetchEngine, PrefetchEvent};
 
 use self::container::process_single_container;
+use self::edits::{KeptEdit, KeptEdits};
 use self::types::{ContainerExpandEvent, ContainerResult, ContainerState};
 use self::utils::{build_expansion_pool, collect_folder_files_recursive, sort_paths_natural};
 
@@ -101,6 +103,11 @@ struct ExpansionDispatch {
     generation: u64,
 }
 
+struct CurrentEdit {
+    source: Option<FileSource>,
+    unsaved: bool,
+}
+
 pub struct Document {
     event_sender: Sender<DocumentEvent>,
     decoder: Arc<DecoderChain>,
@@ -110,7 +117,8 @@ pub struct Document {
     archive_manager: Arc<ArchiveManager>,
     archive_temp_dirs: Vec<types::ExtractedDirectory>,
     zip_buffers: Arc<RwLock<HashMap<PathBuf, ZipBuffer>>>,
-    edited: bool,
+    current_edit: Option<CurrentEdit>,
+    kept_edits: KeptEdits,
     persistent_filter: PersistentFilter,
     expansion: ExpansionJob,
     container_states: HashMap<PathBuf, ContainerState>,
@@ -140,7 +148,8 @@ impl Document {
             archive_manager: Arc::new(archive_manager),
             archive_temp_dirs: Vec::new(),
             zip_buffers: Arc::new(RwLock::new(HashMap::new())),
-            edited: false,
+            current_edit: None,
+            kept_edits: KeptEdits::new(usize::MAX),
             persistent_filter: PersistentFilter::new(),
             expansion: ExpansionJob::default(),
             container_states: HashMap::new(),
@@ -261,7 +270,8 @@ impl Document {
         self.container_states.clear();
         self.pending_navigation_intent = None;
         self.current_image = None;
-        self.edited = false;
+        self.current_edit = None;
+        self.kept_edits.clear();
     }
 
     pub fn open_containers(&mut self, paths: &[PathBuf]) -> Result<()> {
@@ -886,7 +896,7 @@ impl Document {
     }
 
     fn load_current(&mut self) {
-        self.edited = false;
+        self.keep_current_edit();
         let Some(index) = self.file_list.current_index() else {
             self.current_image = None;
             return;
@@ -906,6 +916,23 @@ impl Document {
         }
 
         self.pending_navigation_intent = None;
+
+        let restored = self
+            .file_list
+            .current()
+            .and_then(|file| self.kept_edits.take(&file.source));
+        self.kept_edits.trim_saved();
+        if let Some(edit) = restored {
+            self.current_image = Some(edit.image);
+            self.current_edit = Some(CurrentEdit {
+                source: Some(edit.source),
+                unsaved: edit.unsaved,
+            });
+            let _ = self.event_sender.send(DocumentEvent::ImageReady);
+            self.send_navigation_changed();
+            self.schedule_prefetch();
+            return;
+        }
 
         if let Some(image) = self.prefetch_coord.take(index) {
             self.current_image = Some(image);
@@ -945,6 +972,21 @@ impl Document {
 
         self.send_navigation_changed();
         self.schedule_prefetch();
+    }
+
+    fn keep_current_edit(&mut self) {
+        if let Some(CurrentEdit {
+            source: Some(source),
+            unsaved,
+        }) = self.current_edit.take()
+            && let Some(image) = self.current_image.take()
+        {
+            self.kept_edits.keep(KeptEdit {
+                source,
+                image,
+                unsaved,
+            });
+        }
     }
 
     fn send_navigation_changed(&self) {
@@ -1105,7 +1147,7 @@ impl Document {
     pub fn remove_current_from_list(&mut self) {
         if let Some(index) = self.file_list.current_index() {
             self.file_list.remove_at(index);
-            self.after_list_change();
+            self.after_list_removal();
         }
     }
 
@@ -1113,7 +1155,7 @@ impl Document {
         for &index in indices.iter().rev() {
             self.file_list.remove_at(index);
         }
-        self.after_list_change();
+        self.after_list_removal();
     }
 
     pub fn remove_marked_from_list(&mut self) {
@@ -1121,6 +1163,17 @@ impl Document {
             return;
         }
         self.file_list.remove_marked();
+        self.after_list_removal();
+    }
+
+    fn after_list_removal(&mut self) {
+        let files = self.file_list.files();
+        let listed = |source: &FileSource| files.iter().any(|file| file.source == *source);
+        self.kept_edits.retain_sources(listed);
+        self.current_edit = self
+            .current_edit
+            .take()
+            .filter(|edit| edit.source.as_ref().is_some_and(listed));
         self.after_list_change();
     }
 
@@ -1132,12 +1185,13 @@ impl Document {
             self.load_current();
         } else {
             self.current_image = None;
-            self.edited = false;
+            self.current_edit = None;
             let _ = self.event_sender.send(DocumentEvent::ImageReady);
         }
     }
 
     pub fn reload(&mut self) {
+        self.current_edit = None;
         self.invalidate_cache();
         self.load_current();
     }
@@ -1246,8 +1300,65 @@ impl Document {
             || (self.file_list.current_index() == Some(index) && self.current_image.is_some())
     }
 
+    pub fn is_edited(&self) -> bool {
+        self.current_edit.is_some()
+    }
+
     pub fn has_unsaved_edit(&self) -> bool {
-        self.edited
+        self.current_edit.as_ref().is_some_and(|edit| edit.unsaved)
+    }
+
+    pub fn has_any_unsaved_edit(&self) -> bool {
+        self.has_unsaved_edit() || self.kept_edits.unsaved().next().is_some()
+    }
+
+    pub fn unsaved_edit_names(
+        &self,
+        affected: impl Fn(usize, &crate::file_info::FileInfo) -> bool,
+    ) -> Vec<String> {
+        self.current_edit
+            .iter()
+            .filter(|edit| edit.unsaved)
+            .filter_map(|edit| edit.source.as_ref())
+            .chain(self.kept_edits.unsaved().map(|edit| &edit.source))
+            .filter_map(|source| {
+                self.file_list
+                    .files()
+                    .iter()
+                    .enumerate()
+                    .find(|(index, file)| file.source == *source && affected(*index, file))
+                    .map(|(_, file)| file.file_name.clone())
+            })
+            .collect()
+    }
+
+    pub fn mark_current_edit_saved(&mut self) {
+        if let Some(edit) = &mut self.current_edit {
+            edit.unsaved = false;
+        }
+    }
+
+    pub fn set_edit_memory_limit(&mut self, limit: usize) {
+        self.kept_edits.set_limit(limit);
+    }
+
+    pub fn leaving_exceeds_edit_memory(&self) -> bool {
+        self.has_unsaved_edit()
+            && self
+                .current_image
+                .as_ref()
+                .is_some_and(|image| !self.kept_edits.has_room_for(image.memory_size()))
+    }
+
+    /// `navigate`の後も同じ画像を表示している時は、その編集を捨てずに残す。 (pyfltr: allow-comment)
+    pub fn navigate_discarding_edit(&mut self, navigate: impl FnOnce(&mut Self)) {
+        let left = self.current_source().cloned();
+        navigate(self);
+        if self.current_source() != left.as_ref()
+            && let Some(left) = left
+        {
+            self.kept_edits.take(&left);
+        }
     }
 
     pub fn persistent_filter(&self) -> &PersistentFilter {
@@ -1279,7 +1390,10 @@ impl Document {
 
     pub fn apply_edit(&mut self, new_image: DecodedImage) {
         self.current_image = Some(new_image);
-        self.edited = true;
+        self.current_edit = Some(CurrentEdit {
+            source: self.current_source().cloned(),
+            unsaved: true,
+        });
         let _ = self.event_sender.send(DocumentEvent::ImageReady);
     }
 }

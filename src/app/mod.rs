@@ -1,6 +1,7 @@
 #[cfg(test)]
 pub(crate) mod benchmark;
 mod bookmark;
+mod discard;
 mod dispatch;
 mod display;
 pub(crate) use dispatch::WindowState;
@@ -287,6 +288,7 @@ impl AppWindow {
                     );
                 });
             let cache_budget = Self::get_cache_budget();
+            app.document.set_edit_memory_limit(cache_budget / 2);
             if let Err(e) = app
                 .document
                 .start_prefetch(notify, cache_budget, base_image_size)
@@ -385,6 +387,11 @@ impl AppWindow {
             } else {
                 ""
             };
+            let edit_info = if self.document.has_unsaved_edit() {
+                " 編集済み"
+            } else {
+                ""
+            };
             let sel_info = if let Some(rect) = self.selection.current_rect() {
                 format!(
                     " 選択: ({}, {}) {}×{}",
@@ -399,7 +406,7 @@ impl AppWindow {
                 String::new()
             };
             format!(
-                "{loading_prefix}{display}{page_info}{mark_info}{sel_info}{expand_info} - ぐらびゅ"
+                "{loading_prefix}{display}{page_info}{mark_info}{edit_info}{sel_info}{expand_info} - ぐらびゅ"
             )
         } else {
             "ぐらびゅ".to_string()
@@ -459,6 +466,8 @@ impl AppWindow {
     }
 
     fn prepare_modal_dialog(&mut self) {
+        // ダイアログの表示中はボタンを離した通知が届かないため、選択のドラッグを先に確定する。 (pyfltr: allow-comment)
+        self.on_lbutton_up();
         self.cursor_hider.force_show(self.hwnd);
     }
 
@@ -637,6 +646,10 @@ impl AppWindow {
                 app.on_drop_files(HDROP(wparam.0 as *mut _));
                 return Some(LRESULT(0));
             }
+            WM_CLOSE => {
+                app.action_exit();
+                return Some(LRESULT(0));
+            }
             WM_ERASEBKGND => {
                 return Some(LRESULT(1));
             }
@@ -754,7 +767,7 @@ impl AppWindow {
             Action::MarkedDelete => self.action_marked_delete(),
             Action::MarkedMove => self.action_marked_move(),
             Action::MarkedCopy => self.action_marked_copy(),
-            Action::Reload => self.navigate_with_guard(Document::reload),
+            Action::Reload => self.action_reload(),
 
             Action::CopyImage => self.action_copy_image(),
             Action::CopyFileName => self.action_copy_file_name(),

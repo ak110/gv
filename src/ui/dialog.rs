@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH, UpdateWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
@@ -20,6 +20,7 @@ static REGISTERED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 struct DialogData {
     on_confirm: Rc<dyn Fn(HWND) -> bool>,
     closed: bool,
+    focused: HWND,
 }
 
 /// GWLP_USERDATAから型付きポインタを取得する。
@@ -59,6 +60,7 @@ pub(super) fn show_dialog(
     let mut data = Box::new(DialogData {
         on_confirm: Rc::new(on_confirm),
         closed: false,
+        focused: HWND::default(),
     });
     let (x, y) = super::center_on_parent(parent, width, height);
     let class = to_wide(CLASS_NAME);
@@ -89,7 +91,7 @@ pub(super) fn show_dialog(
         let _ = UpdateWindow(hwnd);
         if let Ok(edit) = GetDlgItem(Some(hwnd), ID_EDIT_BASE) {
             select_edit(edit);
-        } else if let Ok(button) = GetDlgItem(Some(hwnd), 1) {
+        } else if let Some(button) = default_button(hwnd) {
             let _ = SetFocus(Some(button));
         }
     }
@@ -107,6 +109,17 @@ pub(super) fn show_dialog(
     }
     drop(window);
     Ok(())
+}
+
+fn default_button(hwnd: HWND) -> Option<HWND> {
+    const BS_TYPEMASK: i32 = 0xF;
+    [1, 2]
+        .into_iter()
+        .filter_map(|id| unsafe { GetDlgItem(Some(hwnd), id) }.ok())
+        .find(|&button| {
+            let style = unsafe { GetWindowLongW(button, GWL_STYLE) };
+            style & BS_TYPEMASK == BS_DEFPUSHBUTTON
+        })
 }
 
 fn register_class() -> Result<()> {
@@ -188,6 +201,26 @@ unsafe extern "system" fn dialog_wnd_proc(
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
         }
         return LRESULT(0);
+    }
+    if msg == WM_ACTIVATE {
+        // 標準の処理はフォーカスを本体へ移し、Enterが既定でないボタンを押すため、離れる前の部品へ戻す。 (pyfltr: allow-comment)
+        let focused = unsafe { GetFocus() };
+        // SAFETY: 非nullのUSERDATAは生存するDialogDataを指す。SetFocusによる再入の前に参照の使用を終える。 (pyfltr: allow-comment)
+        if let Some(data) =
+            unsafe { get_window_data::<DialogData>(hwnd).map(|mut ptr| ptr.as_mut()) }
+        {
+            if wparam.0 as u32 & 0xFFFF == WA_INACTIVE {
+                if unsafe { IsChild(hwnd, focused) }.as_bool() {
+                    data.focused = focused;
+                }
+            } else if !data.focused.is_invalid() {
+                let focused = data.focused;
+                unsafe {
+                    let _ = SetFocus(Some(focused));
+                }
+                return LRESULT(0);
+            }
+        }
     }
     if msg == WM_CLOSE || (msg == WM_COMMAND && matches!(wparam.0 & 0xFFFF, 1 | 2)) {
         // SAFETY: このクラスのUSERDATAは生存するDialogData。参照から値を取り出した後、

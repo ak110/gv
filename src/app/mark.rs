@@ -1,4 +1,4 @@
-use super::AppWindow;
+use super::{AppWindow, discard};
 
 impl AppWindow {
     pub(super) fn action_mark_set(&mut self) {
@@ -36,10 +36,16 @@ impl AppWindow {
     }
 
     pub(super) fn action_marked_remove_from_list(&mut self) {
-        self.navigate_with_guard(crate::document::Document::remove_marked_from_list);
+        let prompt = self.discard_prompt(discard::REMOVE, |_, file| file.marked);
+        self.after_discard_confirmed(prompt, |app| {
+            app.change_image(crate::document::Document::remove_marked_from_list);
+        });
     }
 
     pub(super) fn action_remove_from_list(&mut self) {
-        self.navigate_with_guard(crate::document::Document::remove_current_from_list);
+        let prompt = self.discard_current_prompt(discard::REMOVE);
+        self.after_discard_confirmed(prompt, |app| {
+            app.change_image(crate::document::Document::remove_current_from_list);
+        });
     }
 }

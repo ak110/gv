@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::ValidateRect;
+use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::{AppWindow, WM_DOCUMENT_EVENT};
@@ -57,6 +58,12 @@ impl WindowState {
         result
     }
 
+    fn has_unsaved_edit(&self) -> bool {
+        self.app
+            .try_borrow()
+            .is_ok_and(|app| app.document.has_any_unsaved_edit())
+    }
+
     fn flush(&self) {
         if self.flushing.replace(true) {
             return;
@@ -86,9 +93,6 @@ impl WindowState {
             if self.pending_paint.replace(false) {
                 self.app.borrow().invalidate();
             }
-            if !self.modal.get() && self.pending_document.replace(false) {
-                self.app.borrow_mut().process_document_events();
-            }
             let effect = {
                 let app = self.app.borrow();
                 let mut effects = app.effects.borrow_mut();
@@ -115,6 +119,10 @@ impl WindowState {
             }
             if self.modal.get() {
                 break;
+            }
+            if self.pending_document.replace(false) {
+                self.app.borrow_mut().process_document_events();
+                continue;
             }
             let message = self.pending_messages.borrow_mut().pop_front();
             if let Some((msg, wparam, lparam)) = message {
@@ -177,6 +185,24 @@ impl WindowState {
             }
             return Some(LRESULT(0));
         }
+        if msg == WM_QUERYENDSESSION && self.has_unsaved_edit() {
+            unsafe {
+                let _ = ShutdownBlockReasonCreate(
+                    self.hwnd,
+                    windows::core::w!("保存していない編集があります"),
+                );
+            }
+            return Some(LRESULT(0));
+        }
+        if msg == WM_ENDSESSION {
+            unsafe {
+                let _ = ShutdownBlockReasonDestroy(self.hwnd);
+            }
+            return None;
+        }
+        if msg == WM_CLOSE && self.modal.get() && self.has_unsaved_edit() {
+            return Some(LRESULT(0));
+        }
         if msg == WM_DOCUMENT_EVENT && self.modal.get() {
             self.pending_document.set(true);
             return Some(LRESULT(0));
@@ -229,6 +255,7 @@ impl WindowState {
                 | WM_COMMAND
                 | WM_NOTIFY
                 | WM_DROPFILES
+                | WM_CLOSE
         ) && msg != WM_DOCUMENT_EVENT
         {
             return None;
@@ -248,7 +275,7 @@ impl WindowState {
                 WM_DOCUMENT_EVENT => self.pending_document.set(true),
                 WM_KEYDOWN | WM_SYSKEYDOWN | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP
                 | WM_LBUTTONDBLCLK | WM_MBUTTONUP | WM_MOUSEMOVE | WM_TIMER | WM_COMMAND
-                | WM_DROPFILES => self
+                | WM_DROPFILES | WM_CLOSE => self
                     .pending_messages
                     .borrow_mut()
                     .push_back((msg, wparam, lparam)),

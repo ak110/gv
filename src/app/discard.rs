@@ -1,0 +1,452 @@
+use windows::Win32::Foundation::HWND;
+
+use super::{AppWindow, next_action};
+use crate::file_info::FileInfo;
+use crate::ui::confirm_dialog::message_line_fits;
+
+const UNSAVED: &str = "編集を保存していない画像があります。";
+
+#[derive(Clone, Copy)]
+pub(super) struct DiscardOperation {
+    title: &'static str,
+    reason: &'static str,
+    question: &'static str,
+    label: &'static str,
+}
+
+pub(super) const EXIT: DiscardOperation = DiscardOperation {
+    title: "終了",
+    reason: UNSAVED,
+    question: "編集を捨てて終了しますか？",
+    label: "捨てて終了",
+};
+pub(super) const OPEN: DiscardOperation = DiscardOperation {
+    title: "別の画像を開く",
+    reason: UNSAVED,
+    question: "編集を捨てて別の画像を開きますか？",
+    label: "捨てて開く",
+};
+pub(super) const CLOSE_ALL: DiscardOperation = DiscardOperation {
+    title: "全て閉じる",
+    reason: UNSAVED,
+    question: "編集を捨てて全て閉じますか？",
+    label: "捨てて閉じる",
+};
+pub(super) const RELOAD: DiscardOperation = DiscardOperation {
+    title: "再読み込み",
+    reason: UNSAVED,
+    question: "編集を捨てて元の画像に戻しますか？",
+    label: "捨てて戻す",
+};
+pub(super) const REMOVE: DiscardOperation = DiscardOperation {
+    title: "リストから削除",
+    reason: UNSAVED,
+    question: "編集を捨ててリストから除きますか？",
+    label: "捨てて除く",
+};
+pub(super) const DELETE: DiscardOperation = DiscardOperation {
+    title: "ファイルの削除",
+    reason: UNSAVED,
+    question: "編集を捨ててファイルを削除しますか？",
+    label: "捨てて削除",
+};
+pub(super) const MOVE: DiscardOperation = DiscardOperation {
+    title: "ファイルの移動",
+    reason: UNSAVED,
+    question: "編集を捨ててファイルを移動しますか？",
+    label: "捨てて移動",
+};
+pub(super) const UPDATE: DiscardOperation = DiscardOperation {
+    title: "アップデート",
+    reason: UNSAVED,
+    question: "編集を捨てて更新しますか？",
+    label: "捨てて更新",
+};
+const LEAVE: DiscardOperation = DiscardOperation {
+    title: "メモリー不足",
+    reason: "編集した画像を残すメモリーが足りません。",
+    question: "編集を捨てて別の画像へ移りますか？",
+    label: "捨てて移る",
+};
+
+pub(super) struct DiscardPrompt {
+    operation: DiscardOperation,
+    message: String,
+}
+
+impl DiscardPrompt {
+    fn new(names: &[String], operation: DiscardOperation) -> Option<Self> {
+        let first = names.first()?;
+        let count = if names.len() > 1 {
+            format!(" など{}枚", names.len())
+        } else {
+            String::new()
+        };
+        let name = shorten_name(first, |name| message_line_fits(&format!("{name}{count}")));
+        Some(Self {
+            operation,
+            message: format!(
+                "{}\n{name}{count}\n{}",
+                operation.reason, operation.question
+            ),
+        })
+    }
+
+    fn confirm(&self, hwnd: HWND) -> bool {
+        crate::ui::confirm_dialog::show_discard_dialog(
+            hwnd,
+            self.operation.title,
+            &self.message,
+            self.operation.label,
+        )
+        .unwrap_or_else(|e| {
+            crate::util::show_error_box(
+                hwnd,
+                self.operation.title,
+                "確認ダイアログの表示に失敗しました",
+                next_action::DIALOG_RETRY,
+                Some(&format!("{e:#}")),
+            );
+            false
+        })
+    }
+}
+
+pub(super) fn confirm_discard(hwnd: HWND, prompt: Option<&DiscardPrompt>) -> bool {
+    prompt.is_none_or(|prompt| prompt.confirm(hwnd))
+}
+
+fn shorten_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(name) {
+        return name.to_string();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    (0..chars.len())
+        .rev()
+        .map(|kept| {
+            let head: String = chars[..kept / 2].iter().collect();
+            let tail: String = chars[chars.len() - kept.div_ceil(2)..].iter().collect();
+            format!("{head}…{tail}")
+        })
+        .find(|shortened| fits(shortened))
+        .unwrap_or_default()
+}
+
+impl AppWindow {
+    pub(super) fn discard_prompt(
+        &self,
+        operation: DiscardOperation,
+        affected: impl Fn(usize, &FileInfo) -> bool,
+    ) -> Option<DiscardPrompt> {
+        DiscardPrompt::new(&self.document.unsaved_edit_names(affected), operation)
+    }
+
+    pub(super) fn discard_all_prompt(&self, operation: DiscardOperation) -> Option<DiscardPrompt> {
+        self.discard_prompt(operation, |_, _| true)
+    }
+
+    pub(super) fn discard_current_prompt(
+        &self,
+        operation: DiscardOperation,
+    ) -> Option<DiscardPrompt> {
+        let current = self.document.file_list().current_index();
+        self.discard_prompt(operation, |index, _| current == Some(index))
+    }
+
+    pub(super) fn after_discard_confirmed(
+        &mut self,
+        prompt: Option<DiscardPrompt>,
+        proceed: impl FnOnce(&mut Self) + 'static,
+    ) {
+        let Some(prompt) = prompt else {
+            proceed(self);
+            return;
+        };
+        let hwnd = self.hwnd;
+        self.defer_modal(
+            move || prompt.confirm(hwnd),
+            |app, confirmed| {
+                if confirmed {
+                    proceed(app);
+                } else {
+                    // 一覧パネルで選んだ移動をやめた時に、選択行を表示中の画像へ戻す。 (pyfltr: allow-comment)
+                    app.sync_file_list_panel();
+                }
+            },
+        );
+    }
+
+    pub(crate) fn navigate_with_guard(
+        &mut self,
+        navigate: impl FnOnce(&mut crate::document::Document) + 'static,
+    ) {
+        if !self.document.leaving_exceeds_edit_memory() {
+            self.change_image(navigate);
+            return;
+        }
+        self.stop_slideshow();
+        let prompt = self.discard_current_prompt(LEAVE);
+        self.after_discard_confirmed(prompt, |app| {
+            app.change_image(|document| document.navigate_discarding_edit(navigate));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action::Action;
+    use crate::app::test_support::TestApp;
+    use crate::test_helpers::{TempDir, solid_image, write_png};
+    use crate::ui::dialog::{
+        assert_button_text, cancel_test_dialog, close_test_dialog, confirm_test_dialog,
+        with_test_driver,
+    };
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindow, SendMessageW, WM_CLOSE, WM_QUERYENDSESSION,
+    };
+
+    const EDITED: [u8; 4] = [1, 2, 3, 255];
+
+    fn open_images(dir: &TempDir, count: usize) -> TestApp {
+        for index in 0..count {
+            write_png(
+                &dir.join(format!("{index}.png")),
+                &solid_image(4, 4, [200, 200, 200, 255]),
+            );
+        }
+        let app = TestApp::new();
+        app.with_app(|state| state.document.open_folder(dir).unwrap());
+        app.with_app(AppWindow::process_document_events);
+        app
+    }
+
+    fn edit(app: &TestApp) {
+        app.with_app(|state| state.document.apply_edit(solid_image(4, 4, EDITED)));
+        app.with_app(AppWindow::process_document_events);
+    }
+
+    fn act(app: &TestApp, action: Action) {
+        app.with_app(|state| state.execute_action(action));
+    }
+
+    fn shows_edit(app: &TestApp) -> bool {
+        app.borrow().document.current_image().unwrap().data[..4] == EDITED
+    }
+
+    #[test]
+    fn edit_survives_navigation_filter_and_list_changes_without_prompt() {
+        let dir = TempDir::new("edit_kept");
+        let app = open_images(&dir, 4);
+        assert!(!app.title().contains("編集済み"));
+        edit(&app);
+        assert!(app.title().contains("編集済み"), "{}", app.title());
+
+        act(&app, Action::NavigateForward);
+        assert!(!shows_edit(&app));
+        assert!(!app.title().contains("編集済み"));
+        act(&app, Action::NavigateForward);
+        act(&app, Action::RemoveFromList);
+        act(&app, Action::NavigateFirst);
+        assert!(shows_edit(&app));
+        assert!(app.title().contains("編集済み"));
+
+        act(&app, Action::PFilterToggle);
+        act(&app, Action::PFilterGrayscaleSimple);
+        assert!(shows_edit(&app));
+        act(&app, Action::PFilterToggle);
+        act(&app, Action::ShuffleAll);
+        let index = app
+            .borrow()
+            .document
+            .file_list()
+            .files()
+            .iter()
+            .position(|file| file.file_name == "0.png")
+            .unwrap();
+        app.with_app(|state| state.navigate_with_guard(move |d| d.navigate_to(index)));
+        assert!(shows_edit(&app));
+
+        let out = dir.join("saved.png");
+        app.with_app(|state| {
+            state
+                .write_current_image(crate::app::ExportFormat::Png, &out)
+                .unwrap()
+        });
+        assert_eq!(crate::test_helpers::decode_file(&out).data[..4], EDITED);
+        app.destroy();
+    }
+
+    #[test]
+    fn reload_asks_before_restoring_original() {
+        let dir = TempDir::new("edit_reload");
+        let app = open_images(&dir, 1);
+        act(&app, Action::Reload);
+        edit(&app);
+        with_test_driver(
+            |hwnd| {
+                assert_button_text(hwnd, 1, "捨てて戻す");
+                cancel_test_dialog(hwnd);
+            },
+            || act(&app, Action::Reload),
+        );
+        assert!(shows_edit(&app));
+        with_test_driver(confirm_test_dialog, || act(&app, Action::Reload));
+        assert!(!shows_edit(&app));
+        assert!(!app.borrow().document.has_any_unsaved_edit());
+        assert!(!app.title().contains("編集済み"));
+        app.destroy();
+    }
+
+    #[test]
+    fn cancelled_prompt_leaves_no_selection_drag() {
+        let dir = TempDir::new("edit_drag");
+        let app = open_images(&dir, 1);
+        edit(&app);
+        app.with_app(AppWindow::on_paint);
+        let rect = *app.borrow().renderer.last_draw_rect().unwrap();
+        let point = |x: f32| {
+            let (x, y) = (rect.x + rect.width * x, rect.y + rect.height * x);
+            LPARAM(((y as isize) << 16) | x as isize)
+        };
+        app.with_app(|state| state.on_lbutton_down(point(0.1)));
+        app.with_app(|state| state.on_mouse_move(point(0.6)));
+        assert!(app.borrow().selection.is_dragging());
+        with_test_driver(cancel_test_dialog, || act(&app, Action::Reload));
+        let selected = app.borrow().selection.current_rect();
+        assert!(selected.is_some());
+        app.with_app(|state| state.on_mouse_move(point(0.9)));
+        assert_eq!(app.borrow().selection.current_rect(), selected);
+        app.destroy();
+    }
+
+    #[test]
+    fn operations_that_lose_kept_edits_ask_first() {
+        for action in [Action::CloseAll, Action::MarkedRemoveFromList, Action::Exit] {
+            let dir = TempDir::new("edit_lost");
+            let app = open_images(&dir, 3);
+            edit(&app);
+            act(&app, Action::MarkSet);
+            act(&app, Action::NavigateForward);
+            with_test_driver(close_test_dialog, || act(&app, action));
+            assert_eq!(app.borrow().document.file_list().len(), 3, "{action:?}");
+            act(&app, Action::NavigateBack);
+            assert!(shows_edit(&app), "{action:?}");
+            act(&app, Action::NavigateForward);
+            with_test_driver(confirm_test_dialog, || act(&app, action));
+            if action == Action::Exit {
+                assert!(!unsafe { IsWindow(Some(app.hwnd())) }.as_bool());
+            } else {
+                assert!(app.borrow().document.file_list().len() < 3, "{action:?}");
+                assert!(!app.borrow().document.has_any_unsaved_edit());
+            }
+            app.destroy();
+        }
+    }
+
+    #[test]
+    fn paste_asks_before_replacing_edited_image() {
+        let dir = TempDir::new("edit_paste");
+        let app = open_images(&dir, 1);
+        edit(&app);
+        let pasted = || solid_image(2, 2, [9, 9, 9, 255]);
+        with_test_driver(cancel_test_dialog, || {
+            app.with_app(|state| state.confirm_and_open_pasted_image(pasted()));
+        });
+        assert!(shows_edit(&app));
+        with_test_driver(confirm_test_dialog, || {
+            app.with_app(|state| state.confirm_and_open_pasted_image(pasted()));
+        });
+        assert_eq!(app.borrow().document.current_image().unwrap().width, 2);
+        app.destroy();
+    }
+
+    #[test]
+    fn window_close_and_session_end_wait_only_for_unsaved_edits() {
+        let dir = TempDir::new("edit_close");
+        let app = open_images(&dir, 2);
+        let hwnd = app.hwnd();
+        let query_end =
+            || unsafe { SendMessageW(hwnd, WM_QUERYENDSESSION, Some(WPARAM(0)), Some(LPARAM(0))) };
+        assert_ne!(query_end().0, 0);
+        edit(&app);
+        act(&app, Action::NavigateForward);
+        assert_eq!(query_end().0, 0);
+        with_test_driver(
+            move |dialog| {
+                unsafe { SendMessageW(hwnd, WM_CLOSE, None, None) };
+                assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
+                cancel_test_dialog(dialog);
+            },
+            || unsafe {
+                SendMessageW(hwnd, WM_CLOSE, None, None);
+            },
+        );
+        assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
+
+        act(&app, Action::NavigateBack);
+        app.with_app(|state| state.document.mark_current_edit_saved());
+        assert_ne!(query_end().0, 0);
+        unsafe { SendMessageW(hwnd, WM_CLOSE, None, None) };
+        assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+        app.destroy();
+    }
+
+    #[test]
+    fn navigation_asks_only_when_edit_does_not_fit_in_memory() {
+        let dir = TempDir::new("edit_limit");
+        let app = open_images(&dir, 3);
+        app.with_app(|state| state.document.set_edit_memory_limit(4 * 4 * 4));
+        edit(&app);
+        act(&app, Action::NavigateForward);
+        edit(&app);
+        app.with_app(|state| state.slideshow_active = true);
+        with_test_driver(cancel_test_dialog, || {
+            app.with_app(AppWindow::on_slideshow_timer);
+        });
+        assert!(!app.borrow().slideshow_active);
+        assert_eq!(app.borrow().document.file_list().current_index(), Some(1));
+        assert!(shows_edit(&app));
+
+        with_test_driver(confirm_test_dialog, || act(&app, Action::NavigateForward));
+        assert_eq!(app.borrow().document.file_list().current_index(), Some(2));
+        act(&app, Action::NavigateBack);
+        assert!(!shows_edit(&app));
+        act(&app, Action::NavigateBack);
+        assert!(shows_edit(&app));
+
+        app.with_app(|state| state.document.mark_current_edit_saved());
+        act(&app, Action::NavigateForward);
+        edit(&app);
+        act(&app, Action::NavigateForward);
+        act(&app, Action::NavigateBack);
+        assert!(shows_edit(&app));
+        act(&app, Action::NavigateBack);
+        assert!(!shows_edit(&app));
+        app.destroy();
+    }
+
+    #[test]
+    fn prompt_names_first_image_and_count_within_line_width() {
+        assert!(DiscardPrompt::new(&[], EXIT).is_none());
+        let one = DiscardPrompt::new(&["a.png".into()], EXIT).unwrap();
+        assert_eq!(
+            one.message,
+            "編集を保存していない画像があります。\na.png\n編集を捨てて終了しますか？"
+        );
+        for long in [
+            format!("{}.png", "あ".repeat(40)),
+            format!("{}.png", "W".repeat(32)),
+            "SUMMER VACATION HOKKAIDO MOMENT 2026_0812 ORIGINAL.png".into(),
+        ] {
+            let many = DiscardPrompt::new(&[long, "b.png".into()], OPEN).unwrap();
+            let line = many.message.lines().nth(1).unwrap();
+            assert!(
+                line.contains('…') && line.ends_with(".png など2枚"),
+                "{line}"
+            );
+            assert!(many.message.lines().all(message_line_fits), "{line}");
+        }
+    }
+}
