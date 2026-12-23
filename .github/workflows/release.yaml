@@ -62,8 +62,17 @@ jobs:
           $intervalSec = 20
           for ($i = 1; $i -le $maxAttempts; $i++) {
             # check-suites APIはこのリリースワークフロー自身のsuiteも返し順序が不定なため、CI workflowの実行を直接照会する
-            $conclusion = gh run list --repo=${{ github.repository }} --workflow=ci.yaml --commit=${{ github.sha }} `
-              --limit=1 --json=conclusion --jq='.[0].conclusion'
+            $runs = @(gh run list --repo=${{ github.repository }} --workflow=ci.yaml --commit=${{ github.sha }} `
+              --limit=100 --json=event,conclusion | ConvertFrom-Json)
+            # 定時起動のCIはビルドキャッシュを保つための実行なので、その失敗や実行中でリリースを止めない。
+            # 取り消された実行は合否を示さず、別ブランチへの同じcommitのpushでも付くため、残りの実行から選ぶ。
+            # 定時起動でない実行、定時起動の実行、取り消された実行の順に探し、それぞれの最新で判定する。
+            $run = @(
+              $runs | Where-Object { $_.event -cne "schedule" -and $_.conclusion -cne "cancelled" }
+              $runs | Where-Object event -ceq "schedule"
+              $runs
+            ) | Select-Object -First 1
+            $conclusion = $run.conclusion
             if ($conclusion -eq "success") {
               Write-Host "CI passed."
               exit 0
