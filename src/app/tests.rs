@@ -269,7 +269,7 @@ fn file_list_selection_opens_marked_and_unmarked_images_with_or_without_prefetch
                 assert_eq!(state.document.file_list().current_index(), Some(0));
                 assert_eq!(state.document.is_cached(1), cached);
                 let row = &state.document.file_list().files()[1];
-                let label = FileListPanel::format_label(row);
+                let label = FileListPanel::format_label(row, false);
                 assert_eq!(label.trim_start(), if marked { "★ 2.png" } else { "2.png" });
             }
             panel.set_selection(1);

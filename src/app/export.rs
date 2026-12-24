@@ -42,7 +42,7 @@ impl AppWindow {
                     app.file_operation_directory.remember_file(&save_path);
                     if whole {
                         app.document.mark_current_edit_saved();
-                        app.update_title();
+                        app.process_document_events();
                     }
                 }
             },

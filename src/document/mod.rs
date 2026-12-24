@@ -1192,6 +1192,7 @@ impl Document {
 
     pub fn reload(&mut self) {
         self.current_edit = None;
+        let _ = self.event_sender.send(DocumentEvent::UnsavedEditsChanged);
         self.invalidate_cache();
         self.load_current();
     }
@@ -1312,15 +1313,23 @@ impl Document {
         self.has_unsaved_edit() || self.kept_edits.unsaved().next().is_some()
     }
 
-    pub fn unsaved_edit_names(
-        &self,
-        affected: impl Fn(usize, &crate::file_info::FileInfo) -> bool,
-    ) -> Vec<String> {
+    fn unsaved_sources(&self) -> impl Iterator<Item = &FileSource> {
         self.current_edit
             .iter()
             .filter(|edit| edit.unsaved)
             .filter_map(|edit| edit.source.as_ref())
             .chain(self.kept_edits.unsaved().map(|edit| &edit.source))
+    }
+
+    pub fn is_unsaved(&self, source: &FileSource) -> bool {
+        self.unsaved_sources().any(|unsaved| unsaved == source)
+    }
+
+    pub fn unsaved_edit_names(
+        &self,
+        affected: impl Fn(usize, &crate::file_info::FileInfo) -> bool,
+    ) -> Vec<String> {
+        self.unsaved_sources()
             .filter_map(|source| {
                 self.file_list
                     .files()
@@ -1335,6 +1344,7 @@ impl Document {
     pub fn mark_current_edit_saved(&mut self) {
         if let Some(edit) = &mut self.current_edit {
             edit.unsaved = false;
+            let _ = self.event_sender.send(DocumentEvent::UnsavedEditsChanged);
         }
     }
 
@@ -1358,6 +1368,7 @@ impl Document {
             && let Some(left) = left
         {
             self.kept_edits.take(&left);
+            let _ = self.event_sender.send(DocumentEvent::UnsavedEditsChanged);
         }
     }
 
@@ -1394,6 +1405,7 @@ impl Document {
             source: self.current_source().cloned(),
             unsaved: true,
         });
+        let _ = self.event_sender.send(DocumentEvent::UnsavedEditsChanged);
         let _ = self.event_sender.send(DocumentEvent::ImageReady);
     }
 }
@@ -1800,6 +1812,41 @@ mod tests {
         assert!(doc.current_image().is_some());
         assert!(doc.has_unsaved_edit());
     }
+    #[test]
+    fn unsaved_state_changes_are_notified() {
+        let dir = setup_test_dir("unsaved_notified", 2);
+        let (mut doc, events) = test_document();
+        doc.open_folder(&dir).unwrap();
+        let edit = |doc: &mut Document| {
+            doc.apply_edit(crate::image::DecodedImage {
+                data: vec![0, 0, 0, 255],
+                width: 1,
+                height: 1,
+            });
+        };
+        let notified = || {
+            events
+                .try_iter()
+                .filter(|event| matches!(event, DocumentEvent::UnsavedEditsChanged))
+                .count()
+                > 0
+        };
+        assert!(!notified());
+        edit(&mut doc);
+        assert!(notified());
+        doc.mark_current_edit_saved();
+        assert!(notified());
+        edit(&mut doc);
+        assert!(notified());
+        doc.reload();
+        assert!(notified());
+        edit(&mut doc);
+        assert!(notified());
+        doc.navigate_discarding_edit(|doc| doc.navigate_to(1));
+        assert!(notified());
+        assert!(!doc.has_any_unsaved_edit());
+    }
+
     #[test]
     fn new_list_entrances_cancel_old_expansion_and_edit() {
         let dir = setup_test_dir("reset_entrances", 2);

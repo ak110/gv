@@ -21,6 +21,7 @@ impl AppWindow {
         let mut file_list_changed = false;
         let mut nav_changed_index: Option<usize> = None;
         let mut image_changed = false;
+        let mut unsaved_edits_changed = false;
         while let Ok(event) = self.event_receiver.try_recv() {
             match event {
                 crate::document::DocumentEvent::ImageReady => {
@@ -36,18 +37,25 @@ impl AppWindow {
                     self.stop_slideshow();
                     file_list_changed = true;
                 }
+                crate::document::DocumentEvent::UnsavedEditsChanged => {
+                    unsaved_edits_changed = true;
+                }
                 crate::document::DocumentEvent::Error(notice) => {
                     self.show_error_notice(&notice);
                 }
             }
         }
 
-        if file_list_changed {
+        if file_list_changed || unsaved_edits_changed {
             let count = self.document.file_list().len();
             let panel = self.file_list_panel.clone();
             self.defer_ui(move || panel.update(count));
         }
-        if file_list_changed || image_changed || nav_changed_index.is_some() {
+        if file_list_changed
+            || image_changed
+            || unsaved_edits_changed
+            || nav_changed_index.is_some()
+        {
             self.update_title();
         }
         if let Some(index) = nav_changed_index {
@@ -115,7 +123,10 @@ impl AppWindow {
                     let idx = dispinfo.item.iItem as usize;
                     let files = self.document.file_list().files();
                     if let Some(info) = files.get(idx) {
-                        let label = FileListPanel::format_label(info);
+                        let label = FileListPanel::format_label(
+                            info,
+                            self.document.is_unsaved(&info.source),
+                        );
                         let max = dispinfo.item.cchTextMax as usize;
                         if max > 0 && !dispinfo.item.pszText.0.is_null() {
                             let mut wide: Vec<u16> = label.encode_utf16().collect();

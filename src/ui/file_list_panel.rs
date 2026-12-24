@@ -155,9 +155,10 @@ impl FileListPanel {
         }
     }
 
-    pub fn format_label(info: &FileInfo) -> String {
+    pub fn format_label(info: &FileInfo, unsaved: bool) -> String {
         let mark = if info.marked { "\u{2605}" } else { "\u{3000}" };
-        format!("{mark} {}", info.file_name)
+        let unsaved_mark = if unsaved { "\u{FF0A}" } else { "" };
+        format!("{mark} {unsaved_mark}{}", info.file_name)
     }
 
     pub fn set_selection(&self, index: usize) {

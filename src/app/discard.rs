@@ -321,6 +321,94 @@ mod tests {
         app.destroy();
     }
 
+    fn listed_labels(app: &TestApp) -> Vec<String> {
+        use windows::Win32::UI::Controls::{LVITEMW, LVM_GETITEMTEXTW};
+
+        let listview = app.borrow().file_list_panel.listview_hwnd();
+        let count = app.borrow().document.file_list().len();
+        (0..count)
+            .map(|row| {
+                let mut text = [0u16; 64];
+                let mut item = LVITEMW {
+                    pszText: windows::core::PWSTR(text.as_mut_ptr()),
+                    cchTextMax: 64,
+                    ..Default::default()
+                };
+                // SAFETY: itemとtextは同期SendMessageWが戻るまで生存し、cchTextMaxはtextの要素数と等しい。
+                let len = unsafe {
+                    SendMessageW(
+                        listview,
+                        LVM_GETITEMTEXTW,
+                        Some(WPARAM(row)),
+                        Some(LPARAM(std::ptr::from_mut(&mut item) as isize)),
+                    )
+                };
+                String::from_utf16(&text[..len.0 as usize]).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn file_list_marks_every_unsaved_edit_until_saved_or_reloaded() {
+        let dir = TempDir::new("edit_list_mark");
+        let app = open_images(&dir, 4);
+        act(&app, Action::ToggleFileList);
+        edit(&app);
+        act(&app, Action::NavigateForward);
+        act(&app, Action::NavigateForward);
+        edit(&app);
+        act(&app, Action::MarkSet);
+        act(&app, Action::NavigateForward);
+        assert_eq!(
+            listed_labels(&app),
+            [
+                "\u{3000} ＊0.png",
+                "\u{3000} 1.png",
+                "★ ＊2.png",
+                "\u{3000} 3.png"
+            ]
+        );
+
+        act(&app, Action::NavigateFirst);
+        act(&app, Action::NavigateForward);
+        act(&app, Action::RemoveFromList);
+        assert_eq!(
+            listed_labels(&app),
+            ["\u{3000} ＊0.png", "★ ＊2.png", "\u{3000} 3.png"]
+        );
+        act(&app, Action::ShuffleAll);
+        let mut shuffled = listed_labels(&app);
+        shuffled.sort();
+        assert_eq!(
+            shuffled,
+            ["★ ＊2.png", "\u{3000} 3.png", "\u{3000} ＊0.png"]
+        );
+
+        let show = |name: &str| {
+            let index = app
+                .borrow()
+                .document
+                .file_list()
+                .files()
+                .iter()
+                .position(|file| file.file_name == name)
+                .unwrap();
+            app.with_app(|state| state.navigate_with_guard(move |d| d.navigate_to(index)));
+        };
+        show("0.png");
+        app.with_app(|state| state.document.mark_current_edit_saved());
+        app.with_app(AppWindow::process_document_events);
+        assert!(!app.title().contains("編集済み"));
+        show("2.png");
+        with_test_driver(confirm_test_dialog, || act(&app, Action::Reload));
+        assert!(
+            listed_labels(&app)
+                .iter()
+                .all(|label| !label.contains('＊'))
+        );
+        app.destroy();
+    }
+
     #[test]
     fn operations_that_lose_kept_edits_ask_first() {
         for action in [Action::CloseAll, Action::MarkedRemoveFromList, Action::Exit] {

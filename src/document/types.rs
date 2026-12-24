@@ -26,6 +26,7 @@ pub enum DocumentEvent {
     ImageReady,
     FileListChanged,
     NavigationChanged { index: usize },
+    UnsavedEditsChanged,
     Error(ErrorNotice),
 }
 
