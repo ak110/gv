@@ -21,7 +21,7 @@ Windowsで次を実行する。
 Linuxではコンパイルまで行い、合否はWindows CIで判定する。
 
 ```powershell
-mise exec -- cargo test --locked updater::exhaustive::
+mise exec -- cargo test --locked updater::
 ```
 
 ## 追従

@@ -201,6 +201,54 @@ fn saved_bookmark_reopens_the_same_page() {
     app.destroy();
 }
 
+#[test]
+fn previous_image_and_list_disappear_when_nothing_can_be_shown() {
+    let dir = TempDir::new("nothing_to_show");
+    let images = write_images(&dir, 2);
+    let removed = TempDir::new("removed_images");
+    let bookmark = dir.join("missing.gvbm");
+    let app = TestApp::launch(Config::default(), &write_images(&removed, 1));
+    with_selected_path(bookmark.clone(), || act(&app, Action::BookmarkSave));
+    std::fs::remove_file(removed.join("1.png")).unwrap();
+    let broken = dir.join("broken.zip");
+    std::fs::write(&broken, b"not a zip").unwrap();
+
+    let next = || act(&app, Action::NavigateForward);
+    let drop_broken = || {
+        let dropped = dropped_files(std::slice::from_ref(&broken));
+        app.send(WM_DROPFILES, dropped, 0);
+    };
+    let load_bookmark = || {
+        with_selected_path(bookmark.clone(), || act(&app, Action::BookmarkLoad));
+    };
+    let cases: [(&str, &dyn Fn(), isize); 3] = [
+        ("消えた画像へ移る", &next, 2),
+        ("壊れたZIPをドロップする", &drop_broken, 0),
+        ("画像が全て消えたブックマークを開く", &load_bookmark, 0),
+    ];
+    for (name, operation, rows) in cases {
+        write_images(&dir, 2);
+        app.with_app(|state| state.document.open_multiple(&images).unwrap());
+        std::fs::remove_file(&images[1]).unwrap();
+        app.with_app(|state| state.document.reload());
+        app.with_app(AppWindow::process_document_events);
+        assert_eq!(app.shown_color(), COLORS[0], "{name}");
+
+        let before = app.borrow().redraw_request_count.get();
+        operation();
+        assert!(app.borrow().redraw_request_count.get() > before, "{name}");
+        app.with_app(AppWindow::on_paint);
+        let (width, height) = window::get_client_size(app.hwnd());
+        let center = app.borrow().renderer.drawn_pixel(width / 2, height / 2);
+        assert_ne!(center, COLORS[0], "{name}");
+        let list = app.borrow().file_list_panel.listview_hwnd();
+        let count = windows::Win32::UI::Controls::LVM_GETITEMCOUNT;
+        let listed = unsafe { SendMessageW(list, count, None, None).0 };
+        assert_eq!(listed, rows, "{name}");
+    }
+    app.destroy();
+}
+
 /// ユーザーのクリップボードを書き換えないよう、このプロセスを専用のウィンドウステーションへ移す (pyfltr: allow-comment)
 fn isolate_clipboard() {
     use windows::core::BOOL;

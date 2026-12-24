@@ -1,5 +1,5 @@
 use windows::Win32::Foundation::{LPARAM, LRESULT};
-use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
+use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::UI::Controls::{
     LVIF_STATE, LVIF_TEXT, LVIS_SELECTED, LVN_GETDISPINFOW, LVN_ITEMCHANGED, NMLISTVIEW,
     NMLVDISPINFOW,
@@ -26,9 +26,7 @@ impl AppWindow {
                 crate::document::DocumentEvent::ImageReady => {
                     image_changed = true;
                     self.renderer.image_changed();
-                    unsafe {
-                        let _ = InvalidateRect(Some(self.hwnd), None, false);
-                    }
+                    self.invalidate();
                 }
                 crate::document::DocumentEvent::NavigationChanged { index, .. } => {
                     nav_changed_index = Some(index);

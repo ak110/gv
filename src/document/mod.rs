@@ -186,8 +186,7 @@ impl Document {
         for event in events {
             match event {
                 PrefetchEvent::CurrentImageReady(image) => {
-                    self.current_image = Some(image);
-                    let _ = self.event_sender.send(DocumentEvent::ImageReady);
+                    self.set_current_image(Some(image));
                 }
                 PrefetchEvent::Error(error) => {
                     let _ = self.event_sender.send(DocumentEvent::Error(
@@ -269,9 +268,15 @@ impl Document {
         self.file_list.clear();
         self.container_states.clear();
         self.pending_navigation_intent = None;
-        self.current_image = None;
+        self.set_current_image(None);
         self.current_edit = None;
         self.kept_edits.clear();
+        let _ = self.event_sender.send(DocumentEvent::FileListChanged);
+    }
+
+    fn set_current_image(&mut self, image: Option<DecodedImage>) {
+        self.current_image = image;
+        let _ = self.event_sender.send(DocumentEvent::ImageReady);
     }
 
     pub fn open_containers(&mut self, paths: &[PathBuf]) -> Result<()> {
@@ -898,20 +903,19 @@ impl Document {
     fn load_current(&mut self) {
         self.keep_current_edit();
         let Some(index) = self.file_list.current_index() else {
-            self.current_image = None;
+            self.set_current_image(None);
             return;
         };
 
         if self.file_list.is_pending_at(index)
             && let Some(container_path) = self.file_list.pending_container_path_at(index)
         {
-            self.current_image = None;
+            self.set_current_image(None);
 
             self.pending_navigation_intent = Some((container_path, self.last_navigation_direction));
             self.reschedule_background_expansion();
 
             self.send_navigation_changed();
-            let _ = self.event_sender.send(DocumentEvent::ImageReady);
             return;
         }
 
@@ -923,20 +927,18 @@ impl Document {
             .and_then(|file| self.kept_edits.take(&file.source));
         self.kept_edits.trim_saved();
         if let Some(edit) = restored {
-            self.current_image = Some(edit.image);
+            self.set_current_image(Some(edit.image));
             self.current_edit = Some(CurrentEdit {
                 source: Some(edit.source),
                 unsaved: edit.unsaved,
             });
-            let _ = self.event_sender.send(DocumentEvent::ImageReady);
             self.send_navigation_changed();
             self.schedule_prefetch();
             return;
         }
 
         if let Some(image) = self.prefetch_coord.take(index) {
-            self.current_image = Some(image);
-            let _ = self.event_sender.send(DocumentEvent::ImageReady);
+            self.set_current_image(Some(image));
             self.send_navigation_changed();
             self.schedule_prefetch();
             return;
@@ -956,11 +958,10 @@ impl Document {
         match decode_result {
             Ok(image) => {
                 let image = self.persistent_filter.apply(&image).unwrap_or(image);
-                self.current_image = Some(image);
-                let _ = self.event_sender.send(DocumentEvent::ImageReady);
+                self.set_current_image(Some(image));
             }
             Err(e) => {
-                self.current_image = None;
+                self.set_current_image(None);
                 self.file_list.mark_failed(index);
                 let msg = format!("{}: {}", source.display_path(), e);
                 let _ = self.event_sender.send(DocumentEvent::Error(
@@ -1184,9 +1185,8 @@ impl Document {
         if self.file_list.len() > 0 {
             self.load_current();
         } else {
-            self.current_image = None;
+            self.set_current_image(None);
             self.current_edit = None;
-            let _ = self.event_sender.send(DocumentEvent::ImageReady);
         }
     }
 
@@ -1199,8 +1199,6 @@ impl Document {
 
     pub fn close_all(&mut self) {
         self.reset_document_state();
-        let _ = self.event_sender.send(DocumentEvent::FileListChanged);
-        let _ = self.event_sender.send(DocumentEvent::ImageReady);
     }
 
     pub fn load_bookmark_data(&mut self, data: crate::bookmark::BookmarkData) -> Result<()> {
@@ -1400,13 +1398,12 @@ impl Document {
     }
 
     pub fn apply_edit(&mut self, new_image: DecodedImage) {
-        self.current_image = Some(new_image);
+        self.set_current_image(Some(new_image));
         self.current_edit = Some(CurrentEdit {
             source: self.current_source().cloned(),
             unsaved: true,
         });
         let _ = self.event_sender.send(DocumentEvent::UnsavedEditsChanged);
-        let _ = self.event_sender.send(DocumentEvent::ImageReady);
     }
 }
 

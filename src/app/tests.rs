@@ -485,6 +485,7 @@ fn document_read_failure_is_shown() {
     fs::remove_file(&second).unwrap();
     let expected_error = fs::read(&second).unwrap_err();
     assert_eq!(expected_error.kind(), std::io::ErrorKind::NotFound);
+    app.with_app(|state| state.document.reload());
 
     app.with_app(|state| state.execute_action(Action::NavigateForward));
     let title = app.title();
