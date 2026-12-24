@@ -221,7 +221,7 @@ pub(crate) mod test_driver {
     struct Driver {
         selected: Option<PathBuf>,
         operations: CapturedOperations,
-        allow_real_moves: bool,
+        allow_real_operations: bool,
     }
 
     thread_local! {
@@ -235,7 +235,7 @@ pub(crate) mod test_driver {
         with_driver(selected, false, action)
     }
 
-    pub(crate) fn with_selected_path_and_real_moves(
+    pub(crate) fn with_selected_path_and_real_operations(
         selected: PathBuf,
         action: impl FnOnce(),
     ) -> CapturedOperations {
@@ -244,7 +244,7 @@ pub(crate) mod test_driver {
 
     fn with_driver(
         selected: PathBuf,
-        allow_real_moves: bool,
+        allow_real_operations: bool,
         action: impl FnOnce(),
     ) -> CapturedOperations {
         struct Reset;
@@ -259,13 +259,23 @@ pub(crate) mod test_driver {
                     .replace(Driver {
                         selected: Some(selected),
                         operations: Vec::new(),
-                        allow_real_moves,
+                        allow_real_operations,
                     })
                     .is_none()
             );
         });
         let _reset = Reset;
+        // Shellが確認画面を出すと閉じる人がいないため、試験を待たせ続けずに失敗させる。 (pyfltr: allow-comment)
+        let (finished, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let limit = std::time::Duration::from_mins(1);
+            if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("ファイル操作の確認画面が出たか、操作が60秒で終わらない");
+                std::process::exit(1);
+            }
+        });
         action();
+        drop(finished);
         DRIVER.with(|slot| std::mem::take(&mut slot.borrow_mut().as_mut().unwrap().operations))
     }
 
@@ -286,7 +296,7 @@ pub(crate) mod test_driver {
             driver
                 .operations
                 .push((kind, paths.iter().map(|path| path.to_path_buf()).collect()));
-            !(driver.allow_real_moves && matches!(kind, "move" | "move_single"))
+            !driver.allow_real_operations
         })
     }
 }

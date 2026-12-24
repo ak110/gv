@@ -5,10 +5,12 @@ use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
+#[cfg(not(test))]
+use windows::Win32::Graphics::Direct2D::D2D1_PRESENT_OPTIONS_NONE;
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_PROPERTIES, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1CreateFactory, ID2D1Bitmap,
+    D2D1_PRESENT_OPTIONS, D2D1_RENDER_TARGET_PROPERTIES, D2D1CreateFactory, ID2D1Bitmap,
     ID2D1BitmapBrush, ID2D1Factory, ID2D1HwndRenderTarget,
 };
 use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_EXTEND_MODE_WRAP};
@@ -152,6 +154,13 @@ pub struct D2DRenderer {
     fail_next_target_creation: bool,
 }
 
+#[cfg(not(test))]
+const PRESENT_OPTIONS: D2D1_PRESENT_OPTIONS = D2D1_PRESENT_OPTIONS_NONE;
+/// 試験が描画後の画素を読み戻せるように、描画先の内容を残す。 (pyfltr: allow-comment)
+#[cfg(test)]
+const PRESENT_OPTIONS: D2D1_PRESENT_OPTIONS =
+    windows::Win32::Graphics::Direct2D::D2D1_PRESENT_OPTIONS_RETAIN_CONTENTS;
+
 const BG_COLOR: D2D1_COLOR_F = D2D1_COLOR_F {
     r: 0.2,
     g: 0.2,
@@ -220,7 +229,7 @@ impl D2DRenderer {
             let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
                 hwnd,
                 pixelSize: size,
-                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+                presentOptions: PRESENT_OPTIONS,
             };
 
             factory
@@ -327,6 +336,51 @@ impl D2DRenderer {
     #[cfg(test)]
     pub(crate) fn fail_next_target_creation(&mut self) {
         self.fail_next_target_creation = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drawn_pixel(&self, x: u32, y: u32) -> [u8; 3] {
+        use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U;
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_BITMAP_PROPERTIES1,
+            D2D1_MAP_OPTIONS_READ, ID2D1DeviceContext,
+        };
+        use windows::core::Interface as _;
+
+        let target = &self.target.as_ref().expect("描画先がある").render_target;
+        let context: ID2D1DeviceContext = target.cast().expect("デバイスコンテキスト");
+        let source = D2D_RECT_U {
+            left: x,
+            top: y,
+            right: x + 1,
+            bottom: y + 1,
+        };
+        let size = D2D_SIZE_U {
+            width: 1,
+            height: 1,
+        };
+        // SAFETY: Mapが返すbitsは、描画先と同じ32ビット形式の1画素（4バイト）をUnmapまで読み取れる。
+        unsafe {
+            let properties = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: target.GetPixelFormat(),
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let bitmap = context
+                .CreateBitmap(size, None, 0, &raw const properties)
+                .expect("読み取り用ビットマップ");
+            bitmap
+                .CopyFromRenderTarget(None, target, Some(&raw const source))
+                .expect("描画結果の複製");
+            let mapped = bitmap
+                .Map(D2D1_MAP_OPTIONS_READ)
+                .expect("描画結果の読み取り");
+            let [b, g, r, _] = mapped.bits.cast::<[u8; 4]>().read();
+            bitmap.Unmap().expect("読み取りの終了");
+            [r, g, b]
+        }
     }
 
     #[cfg(test)]

@@ -21,6 +21,8 @@ mod system;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod user_flows;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -146,8 +148,11 @@ impl AppWindow {
     }
 
     #[cfg(test)]
-    pub(crate) fn create_hidden_for_test() -> Box<WindowState> {
-        Self::create_with_visibility(Config::default(), &[], false)
+    pub(crate) fn create_hidden_for_test(
+        config: Config,
+        initial_files: &[PathBuf],
+    ) -> Box<WindowState> {
+        Self::create_with_visibility(config, initial_files, false)
             .expect("hidden AppWindow creation failed")
     }
 

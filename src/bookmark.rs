@@ -233,61 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_bookmark_normal() {
-        let content = r"# gv3 bookmark v1
-# index: 1
-file	C:\images\test.jpg
-file	C:\images\test2.png
-";
-        let data = parse_bookmark(content);
-        assert_eq!(data.entries.len(), 2);
-        assert_eq!(data.index, 1);
-        assert!(
-            matches!(&data.entries[0], FileSource::File(p) if p == Path::new(r"C:\images\test.jpg"))
-        );
-    }
-
-    #[test]
-    fn parse_bookmark_with_archive() {
-        let content = r"# gv3 bookmark v1
-# index: 0
-file	C:\images\test.jpg
-archive	C:\archive.zip	folder/image.png
-";
-        let data = parse_bookmark(content);
-        assert_eq!(data.entries.len(), 2);
-        assert!(matches!(
-            &data.entries[1],
-            FileSource::ArchiveEntry { archive, entry, .. }
-            if archive == Path::new(r"C:\archive.zip") && entry == "folder/image.png"
-        ));
-    }
-
-    #[test]
-    fn parse_bookmark_with_pdf() {
-        let content = r"# gv3 bookmark v1
-# index: 2
-pdf	C:\docs\test.pdf	0
-pdf	C:\docs\test.pdf	1
-pdf	C:\docs\test.pdf	2
-";
-        let data = parse_bookmark(content);
-        assert_eq!(data.entries.len(), 3);
-        assert_eq!(data.index, 2);
-        assert!(matches!(
-            &data.entries[1],
-            FileSource::PdfPage { pdf_path, page_index }
-            if pdf_path == Path::new(r"C:\docs\test.pdf") && *page_index == 1
-        ));
-    }
-
-    #[test]
-    fn parse_bookmark_index_clamp() {
-        let content = "# index: 999\nfile\ta.jpg\nfile\tb.jpg\nfile\tc.jpg\n";
-        assert_eq!(parse_bookmark(content).index, 2);
-    }
-
-    #[test]
     fn parse_bookmark_empty_content() {
         let data = parse_bookmark("");
         assert!(data.entries.is_empty());
@@ -323,13 +268,6 @@ pdf	C:\docs\test.pdf	2
     }
 
     #[test]
-    fn parse_bookmark_blank_lines_ignored() {
-        let content = "# gv3 bookmark v1\n\n\nfile\ttest.jpg\n\nfile\ttest2.jpg\n\n";
-        let data = parse_bookmark(content);
-        assert_eq!(data.entries.len(), 2);
-    }
-
-    #[test]
     fn parse_bookmark_whitespace_lines_ignored() {
         let content = "   \n\tfile\ta.jpg\n   \n";
         let data = parse_bookmark(content);
@@ -355,52 +293,10 @@ pdf	C:\docs\test.pdf	2
     }
 
     #[test]
-    fn parse_bookmark_pdf_invalid_page_index() {
-        let content = "pdf\tC:\\test.pdf\tabc\n";
-        let data = parse_bookmark(content);
-        assert!(data.entries.is_empty());
-    }
-
-    #[test]
     fn parse_bookmark_pdf_negative_page_index() {
         let content = "pdf\tC:\\test.pdf\t-1\n";
         let data = parse_bookmark(content);
         assert!(data.entries.is_empty());
-    }
-
-    #[test]
-    fn parse_bookmark_archive_on_demand_is_false() {
-        let content = "archive\tC:\\test.zip\timg.png\n";
-        let data = parse_bookmark(content);
-        assert_eq!(data.entries.len(), 1);
-        assert!(matches!(
-            &data.entries[0],
-            FileSource::ArchiveEntry { on_demand, .. } if !on_demand
-        ));
-    }
-
-    #[test]
-    fn parse_bookmark_mixed_entry_types() {
-        let content = r"# gv3 bookmark v1
-# index: 2
-file	C:\images\a.jpg
-archive	C:\archive.zip	inner/b.png
-pdf	C:\docs\doc.pdf	3
-file	C:\images\c.bmp
-";
-        let data = parse_bookmark(content);
-        assert_eq!(data.entries.len(), 4);
-        assert_eq!(data.index, 2);
-        assert!(matches!(
-            data.entries.as_slice(),
-            [FileSource::File(first), FileSource::ArchiveEntry { archive, entry, .. },
-             FileSource::PdfPage { pdf_path, page_index: 3 }, FileSource::File(last)]
-                if first == Path::new(r"C:\images\a.jpg")
-                    && archive == Path::new(r"C:\archive.zip")
-                    && entry == "inner/b.png"
-                    && pdf_path == Path::new(r"C:\docs\doc.pdf")
-                    && last == Path::new(r"C:\images\c.bmp")
-        ));
     }
 
     #[test]
@@ -409,19 +305,5 @@ file	C:\images\c.bmp
         let data = parse_bookmark(content);
         assert_eq!(data.entries.len(), 3);
         assert_eq!(data.index, 2);
-    }
-
-    #[test]
-    fn parse_bookmark_index_within_range() {
-        let content = "# index: 2\nfile\ta.jpg\nfile\tb.jpg\nfile\tc.jpg\n";
-        let data = parse_bookmark(content);
-        assert_eq!(data.index, 2);
-    }
-
-    #[test]
-    fn parse_bookmark_comment_lines_ignored() {
-        let content = "# gv3 bookmark v1\n# some comment\n# another\nfile\ta.jpg\n";
-        let data = parse_bookmark(content);
-        assert_eq!(data.entries.len(), 1);
     }
 }

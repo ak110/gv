@@ -5,7 +5,25 @@ pub(crate) struct TestApp(Box<WindowState>);
 
 impl TestApp {
     pub(crate) fn new() -> Self {
-        Self(AppWindow::create_hidden_for_test())
+        Self::launch(Config::default(), &[])
+    }
+
+    pub(crate) fn launch(config: Config, files: &[PathBuf]) -> Self {
+        Self(AppWindow::create_hidden_for_test(config, files))
+    }
+
+    pub(crate) fn send(&self, msg: u32, wparam: usize, lparam: isize) {
+        unsafe { SendMessageW(self.hwnd(), msg, Some(WPARAM(wparam)), Some(LPARAM(lparam))) };
+    }
+
+    pub(crate) fn shown_color(&self) -> [u8; 3] {
+        self.with_app(AppWindow::on_paint);
+        let app = self.borrow();
+        let rect = app.renderer.last_draw_rect().expect("画像を描画した");
+        app.renderer.drawn_pixel(
+            (rect.x + rect.width / 2.0) as u32,
+            (rect.y + rect.height / 2.0) as u32,
+        )
     }
 
     pub(crate) fn hwnd(&self) -> HWND {

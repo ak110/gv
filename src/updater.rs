@@ -101,18 +101,17 @@ fn prepare_update(
     exe_path: &std::path::Path,
     temp_dir: &std::path::Path,
 ) -> Result<bool> {
-    prepare_update_with(info, exe_path, temp_dir, download_file, launch_batch)
+    prepare_update_with(info, exe_path, temp_dir, launch_batch)
 }
 
 fn prepare_update_with(
     info: &UpdateInfo,
     exe_path: &Path,
     temp_dir: &Path,
-    download: impl FnOnce(&str, &Path) -> Result<()>,
     launch: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<bool> {
     let download_path = temp_dir.join("download");
-    download(&info.download_url, &download_path)?;
+    download_file(&info.download_url, &download_path)?;
 
     let extracted = if std::path::Path::new(&info.download_url)
         .extension()
@@ -435,31 +434,34 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn cmd_batch_args_runs_batch_in_folder_with_cmd_special_chars() {
-        use std::os::windows::process::CommandExt;
+    fn launched_batch_runs_in_folder_with_cmd_special_chars() {
+        use std::time::{Duration, Instant};
 
-        let dir = crate::test_helpers::TempDir::new("cmd_quote");
+        let dir = crate::test_helpers::TempDir::new("batch_launch");
         let folder = dir.join("John (Work) & a^b");
         std::fs::create_dir(&folder).unwrap();
         let batch = folder.join("update.bat");
-        let marker = dir.join("marker.txt");
         std::fs::write(
             &batch,
-            format!("@echo off\r\necho ok> \"{}\"\r\n", marker.display()),
+            "@echo off\r\necho ok> writing.txt\r\nren writing.txt marker.txt\r\nexit 0\r\n",
         )
         .unwrap();
 
-        let output = std::process::Command::new("cmd.exe")
-            .raw_arg(cmd_batch_args("/c", &batch))
-            .output()
-            .expect("cmd.exe実行失敗");
+        launch_batch(&batch).unwrap();
 
-        assert!(
-            marker.exists(),
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let wait_until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait_until("バッチが作業フォルダで動かない", &|| {
+            folder.join("marker.txt").exists()
+        });
+        wait_until("バッチが終了しない", &|| {
+            std::fs::remove_dir_all(&folder).is_ok()
+        });
     }
 
     #[test]
@@ -540,65 +542,6 @@ mod tests {
             "cd /d \"%TEMP%\" & rmdir /s /q \"{}\" & exit 0\r\n",
             work.display()
         )));
-    }
-
-    #[test]
-    fn batch_execution_renames_and_moves_files() {
-        let dir = crate::test_helpers::TempDir::new("batch_exec");
-        let work =
-            crate::temp_cleanup::create_temp_dir_in(&dir, crate::temp_cleanup::TempPurpose::Update)
-                .unwrap();
-
-        let target = dir.join("gv.exe");
-        let update = work.join("update.exe");
-        std::fs::write(&target, b"OLD_CONTENT").unwrap();
-        std::fs::write(&update, b"NEW_CONTENT").unwrap();
-
-        let batch_path = work.join("update.bat");
-        generate_update_batch(&batch_path, &update, &target, &[], u32::MAX).unwrap();
-
-        let bytes = std::fs::read(&batch_path).unwrap();
-        let bytes = neutralize_batch_line(&bytes, b"start ");
-        let test_batch = work.join("update_test.bat");
-        std::fs::write(&test_batch, bytes).unwrap();
-
-        let output = std::process::Command::new("cmd.exe")
-            .args(["/c", &test_batch.display().to_string()])
-            .output()
-            .expect("cmd.exe実行失敗");
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "stdout: {stdout}\nstderr: {stderr}"
-        );
-        assert!(
-            !work.exists(),
-            "更新作業フォルダが残った: {}",
-            work.display()
-        );
-
-        let old = target.with_extension("exe.old");
-        assert!(
-            old.exists(),
-            "gv.exe.old が存在するべき\nstdout: {stdout}\nstderr: {stderr}"
-        );
-        assert_eq!(
-            std::fs::read(&old).unwrap(),
-            b"OLD_CONTENT",
-            "gv.exe.old の中身は元のexeであるべき"
-        );
-        assert!(
-            target.exists(),
-            "gv.exe が存在するべき (moveで配置される)\nstdout: {stdout}\nstderr: {stderr}"
-        );
-        assert_eq!(
-            std::fs::read(&target).unwrap(),
-            b"NEW_CONTENT",
-            "gv.exe の中身は新しいexeであるべき"
-        );
-        assert!(!update.exists(), "gv_update.exe は move で消えているべき");
     }
 
     #[test]

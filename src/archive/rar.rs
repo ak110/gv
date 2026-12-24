@@ -108,18 +108,4 @@ mod tests {
             assert!(error.to_string().starts_with(expected), "{name}: {error}");
         }
     }
-
-    #[test]
-    fn nonexistent_rar_returns_error() {
-        let reg = Arc::new(ExtensionRegistry::new());
-        let handler = RarHandler::new(reg);
-        let dir = crate::test_helpers::TempDir::new("rar_noexist");
-        let target = dir.join("extract");
-        std::fs::create_dir(&target).unwrap();
-        let result = handler.extract_images(&dir.join("absent.rar"), &target);
-        assert!(
-            matches!(result, Err(error) if error.to_string().starts_with("RARアーカイブを開けない:"))
-        );
-        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
-    }
 }

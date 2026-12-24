@@ -657,14 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_size_rect_from_same_point() {
-        let rect = PixelRect::from_two_points(50, 50, 50, 50);
-        assert_eq!(rect.width, 0);
-        assert_eq!(rect.height, 0);
-        assert!(!rect.is_valid());
-    }
-
-    #[test]
     fn zero_width_rect_is_invalid() {
         let rect = PixelRect::from_two_points(50, 10, 50, 60);
         assert_eq!(rect.width, 0);

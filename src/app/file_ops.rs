@@ -694,7 +694,6 @@ mod tests {
         dir: &Path,
         pdf_bytes: &[u8],
     ) -> (TestApp, PathBuf, Vec<crate::file_info::FileSource>) {
-        use crate::file_info::{FileInfo, FileSource};
         let dir = crate::util::strip_extended_length_prefix(&std::fs::canonicalize(dir).unwrap());
         let png = crate::test_helpers::create_1x1_white_png();
         let image = dir.join("image.png");
@@ -708,21 +707,16 @@ mod tests {
         writer.finish().unwrap();
         let pdf = dir.join("document.pdf");
         std::fs::write(&pdf, pdf_bytes).unwrap();
-        let extracted = dir.join("extracted.png");
-        std::fs::write(&extracted, &png).unwrap();
-        let mut info = FileInfo::from_path(&extracted).unwrap();
-        info.source = FileSource::ArchiveEntry {
-            archive: dir.join("original.7z"),
-            entry: "folder/extracted.png".into(),
-            on_demand: false,
-            temp_path: Some(extracted),
-            entry_index: None,
-        };
+        let extracted = dir.join("original.7z");
+        crate::test_helpers::create_test_7z(&extracted, &[("folder/extracted.png", &png)]);
         let app = TestApp::new();
-        app.with_app(|state| state.document.open_multiple(&[image.clone(), archive, pdf]))
-            .unwrap();
+        app.with_app(|state| {
+            state
+                .document
+                .open_multiple(&[image.clone(), archive, pdf, extracted])
+        })
+        .unwrap();
         app.with_app(|state| state.document.expand_all_pending_sync());
-        app.with_app(|state| state.document.append_test_file(info));
         assert_eq!(app.borrow().document.file_list().len(), 4);
         for index in 0..4 {
             app.with_app(|state| state.document.navigate_to(index));
@@ -947,11 +941,12 @@ mod tests {
 }
 
 #[cfg(test)]
-mod move_action_acceptance {
+mod shell_action_acceptance {
     use super::AppWindow;
+    use crate::action::Action;
     use crate::app::test_support::TestApp;
     use crate::file_info::{FileInfo, FileSource};
-    use crate::shell::file_operations::test_driver::with_selected_path_and_real_moves;
+    use crate::shell::file_operations::test_driver::with_selected_path_and_real_operations;
     use crate::test_helpers::{TempDir, solid_image, write_png};
     use std::path::{Path, PathBuf};
 
@@ -998,7 +993,7 @@ mod move_action_acceptance {
             state.document.navigate_to(0);
         });
         app.with_app(AppWindow::begin_user_operation);
-        let captured = with_selected_path_and_real_moves(destination.clone(), || {
+        let captured = with_selected_path_and_real_operations(destination.clone(), || {
             app.with_app(AppWindow::action_move_file);
         });
         assert_eq!(captured, vec![("move_single", vec![paths[0].clone()])]);
@@ -1023,6 +1018,43 @@ mod move_action_acceptance {
             );
         }
         assert!(!app.title().contains("失敗"), "{}", app.title());
+        app.destroy();
+    }
+
+    #[test]
+    fn delete_actions_send_files_to_recycle_bin_and_remove_only_their_rows() {
+        let _com = crate::test_helpers::StaComGuard::init().unwrap();
+        let dir = TempDir::new("delete_action");
+        let (app, paths) = app_with_move_images(&dir);
+        for (action, deleted, remaining) in [
+            (Action::DeleteFile, &paths[0], &paths[1..]),
+            (Action::MarkedDelete, &paths[2], &paths[1..2]),
+        ] {
+            let bytes = std::fs::read(deleted).unwrap();
+            if action == Action::MarkedDelete {
+                app.with_app(|state| state.execute_action(Action::NavigateLast));
+                app.with_app(|state| state.execute_action(Action::MarkSet));
+                app.with_app(|state| state.execute_action(Action::NavigateFirst));
+            }
+            with_selected_path_and_real_operations(PathBuf::new(), || {
+                app.with_app(|state| state.execute_action(action));
+            });
+            assert!(!deleted.exists(), "{action:?}");
+            assert_eq!(
+                crate::test_helpers::take_from_recycle_bin(deleted),
+                Some(bytes),
+                "{action:?}はごみ箱から戻せる"
+            );
+            let state = app.borrow();
+            let listed: Vec<_> = state
+                .document
+                .file_list()
+                .files()
+                .iter()
+                .map(|file| file.source.file_path().unwrap().to_path_buf())
+                .collect();
+            assert_eq!(listed, remaining, "{action:?}");
+        }
         app.destroy();
     }
 
@@ -1058,7 +1090,7 @@ mod move_action_acceptance {
         });
         assert_eq!(app.borrow().document.file_list().marked_count(), 3);
         app.with_app(AppWindow::begin_user_operation);
-        let captured = with_selected_path_and_real_moves(destination.clone(), || {
+        let captured = with_selected_path_and_real_operations(destination.clone(), || {
             app.with_app(AppWindow::action_marked_move);
         });
         assert_eq!(

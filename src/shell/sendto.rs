@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{Context as _, Result};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
 use windows::Win32::UI::Shell::{
@@ -11,7 +13,10 @@ const LNK_NAME: &str = "ぐらびゅ.lnk";
 const OLD_LNK_NAME: &str = "ぐらびゅ3.lnk";
 
 pub fn register() -> Result<()> {
-    let sendto_dir = get_sendto_path()?;
+    register_in(&get_sendto_path()?)
+}
+
+pub(super) fn register_in(sendto_dir: &Path) -> Result<()> {
     let old_lnk = sendto_dir.join(OLD_LNK_NAME);
     if old_lnk.exists() {
         let _ = std::fs::remove_file(&old_lnk);
@@ -38,7 +43,10 @@ pub fn register() -> Result<()> {
 }
 
 pub fn unregister() -> Result<()> {
-    let sendto_dir = get_sendto_path()?;
+    unregister_in(&get_sendto_path()?)
+}
+
+pub(super) fn unregister_in(sendto_dir: &Path) -> Result<()> {
     let old_lnk = sendto_dir.join(OLD_LNK_NAME);
     if old_lnk.exists() {
         let _ = std::fs::remove_file(&old_lnk);

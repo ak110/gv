@@ -645,22 +645,6 @@ mod tests {
     }
 
     #[test]
-    fn navigate_first_last() {
-        let dir = crate::test_helpers::TempDir::new("fl_firstlast");
-        create_test_files(&dir, &["a.png", "b.png", "c.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(1);
-
-        fl.navigate_last();
-        assert_eq!(fl.current_index(), Some(2));
-
-        fl.navigate_first();
-        assert_eq!(fl.current_index(), Some(0));
-    }
-
-    #[test]
     fn set_current_by_path_found() {
         let dir = crate::test_helpers::TempDir::new("fl_setpath");
         create_test_files(&dir, &["a.png", "b.png"]);

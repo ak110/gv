@@ -85,6 +85,10 @@ pub fn open_file_dialog(
     initial_dir: Option<&Path>,
     registry: &crate::extension_registry::ExtensionRegistry,
 ) -> Result<Option<PathBuf>> {
+    #[cfg(test)]
+    if let Some(path) = crate::shell::file_operations::test_driver::selected_path() {
+        return Ok(Some(path));
+    }
     unsafe {
         let dialog: IFileOpenDialog = windows::Win32::System::Com::CoCreateInstance(
             &windows::Win32::UI::Shell::FileOpenDialog,
@@ -264,6 +268,10 @@ pub fn save_file_dialog(hwnd: HWND, params: SaveFileDialogParams<'_>) -> Result<
 }
 
 pub fn open_bookmark_dialog(hwnd: HWND) -> Result<Option<PathBuf>> {
+    #[cfg(test)]
+    if let Some(path) = crate::shell::file_operations::test_driver::selected_path() {
+        return Ok(Some(path));
+    }
     unsafe {
         let dialog: IFileOpenDialog = windows::Win32::System::Com::CoCreateInstance(
             &windows::Win32::UI::Shell::FileOpenDialog,

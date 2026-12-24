@@ -56,6 +56,65 @@ impl Drop for TempDir {
     }
 }
 
+/// 設定ファイルやクリップボードをほかの試験とユーザーから分けるため、試験`name`を`exe`の別プロセスで動かす。 (pyfltr: allow-comment)
+/// 別プロセスの中で呼ばれた時だけ`true`を返す。 (pyfltr: allow-comment)
+pub fn in_child_process(name: &str, exe: &Path) -> bool {
+    const CHILD: &str = "GV_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some_and(|child| child == name) {
+        return true;
+    }
+    let output = std::process::Command::new(exe)
+        .args(["--exact", name, "--nocapture"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
+/// ごみ箱は、元の場所を記録した`$I…`と中身の`$R…`を、同じ名前の組で置く。 (pyfltr: allow-comment)
+pub fn take_from_recycle_bin(original: &Path) -> Option<Vec<u8>> {
+    let utf16 =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let folder = original.parent()?.parent()?.file_name()?.to_str()?;
+    let name = original.file_name()?.to_str()?;
+    let (folder, name) = (utf16(folder), utf16(&format!("\\{name}\0")));
+    let contains = |data: &[u8], part: &[u8]| data.windows(part.len()).any(|window| window == part);
+    let root = original.ancestors().last()?.join("$Recycle.Bin");
+    let entries = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter_map(|user| std::fs::read_dir(user.path()).ok())
+        .flat_map(Iterator::flatten);
+    for entry in entries {
+        let record = entry.path();
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("$I"))
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let Ok(origin) = std::fs::read(&record) else {
+            continue;
+        };
+        if contains(&origin, &folder) && contains(&origin, &name) {
+            let content = record.with_file_name(format!("$R{id}"));
+            let data = std::fs::read(&content).ok();
+            let _ = std::fs::remove_file(content);
+            let _ = std::fs::remove_file(record);
+            return data;
+        }
+    }
+    None
+}
+
 pub fn solid_image(width: u32, height: u32, rgba: [u8; 4]) -> DecodedImage {
     DecodedImage {
         data: rgba.repeat((width * height) as usize),
@@ -413,6 +472,56 @@ pub fn make_file_info_with_source(
     }
 }
 
+pub fn create_test_7z(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut writer = sevenz_rust2::ArchiveWriter::create(path).unwrap();
+    for (name, data) in entries {
+        writer
+            .push_archive_entry(sevenz_rust2::ArchiveEntry::new_file(name), Some(*data))
+            .unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+/// RARを作れるクレートがないため、無圧縮のRAR 4形式（<https://www.rarlab.com/technote.htm>の旧版）を組み立てる (pyfltr: allow-comment)
+#[cfg(not(gv_no_rar))]
+pub fn create_test_rar(path: &Path, entries: &[(&str, &[u8])]) {
+    fn crc32(data: &[u8]) -> u32 {
+        !data.iter().fold(u32::MAX, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+            })
+        })
+    }
+    fn block(body: &[u8]) -> Vec<u8> {
+        let crc = crc32(body) as u16;
+        [&crc.to_le_bytes(), body].concat()
+    }
+    let mut rar = b"Rar!\x1a\x07\x00".to_vec();
+    rar.extend(block(&[0x73, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0]));
+    for (name, data) in entries {
+        let size = (data.len() as u32).to_le_bytes();
+        let mut header = vec![0x74, 0x00, 0x80];
+        header.extend((32 + name.len() as u16).to_le_bytes());
+        header.extend(size);
+        header.extend(size);
+        header.push(2);
+        header.extend(crc32(data).to_le_bytes());
+        header.extend(0x5100_0000u32.to_le_bytes());
+        header.extend([20, 0x30]);
+        header.extend((name.len() as u16).to_le_bytes());
+        header.extend(0x20u32.to_le_bytes());
+        header.extend(name.as_bytes());
+        rar.extend(block(&header));
+        rar.extend(*data);
+    }
+    rar.extend(block(&[0x7b, 0x00, 0x40, 7, 0]));
+    std::fs::write(path, rar).unwrap();
+}
+
+pub fn png_bytes(rgba: [u8; 4]) -> Vec<u8> {
+    crate::image::encode_png(&solid_image(1, 1, rgba)).unwrap()
+}
+
 pub fn create_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
     let file = std::fs::File::create(path).unwrap();
     let mut writer = zip::ZipWriter::new(file);
@@ -606,20 +715,6 @@ pub fn color_filter_image() -> DecodedImage {
     }
 }
 
-pub fn test_image_4x4() -> DecodedImage {
-    let mut data = Vec::with_capacity(4 * 4 * 4);
-    for y in 0..4u8 {
-        for x in 0..4u8 {
-            data.extend_from_slice(&[x * 60, y * 60, 0, 255]);
-        }
-    }
-    DecodedImage {
-        data,
-        width: 4,
-        height: 4,
-    }
-}
-
 pub fn cache_image(size: usize) -> DecodedImage {
     DecodedImage {
         data: vec![0u8; size],
@@ -743,25 +838,36 @@ impl Drop for HiddenWindow {
 }
 
 pub fn minimal_pdf() -> Vec<u8> {
+    pdf_with_page_sizes(&["3 1.5"])
+}
+
+pub fn pdf_with_page_sizes(sizes: &[&str]) -> Vec<u8> {
     let mut output = b"%PDF-1.4\n".to_vec();
-    let objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3 1.5] /Resources << >> /Contents 4 0 R >>",
-        "<< /Length 0 >>\nstream\n\nendstream",
+    let pages: Vec<_> = (4..sizes.len() + 4).map(|id| format!("{id} 0 R")).collect();
+    let pages = pages.join(" ");
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{pages}] /Count {} >>", sizes.len()),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
     ];
+    objects.extend(sizes.iter().map(|size| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size}] /Resources << >> /Contents 3 0 R >>"
+        )
+    }));
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {
         offsets.push(output.len());
         output.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
     }
     let xref = output.len();
-    output.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    let count = objects.len() + 1;
+    output.extend_from_slice(format!("xref\n0 {count}\n0000000000 65535 f \n").as_bytes());
     for offset in offsets {
         output.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
     }
     output.extend_from_slice(
-        format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
     );
     output
 }

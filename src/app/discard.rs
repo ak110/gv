@@ -178,6 +178,7 @@ mod tests {
     use super::*;
     use crate::action::Action;
     use crate::app::test_support::TestApp;
+    use crate::shell::file_operations::test_driver::with_selected_path;
     use crate::test_helpers::{TempDir, solid_image, write_png};
     use crate::ui::dialog::{
         assert_button_text, cancel_test_dialog, close_test_dialog, confirm_test_dialog,
@@ -250,12 +251,9 @@ mod tests {
         assert!(shows_edit(&app));
 
         let out = dir.join("saved.png");
-        app.with_app(|state| {
-            state
-                .write_current_image(crate::app::ExportFormat::Png, &out)
-                .unwrap()
-        });
+        with_selected_path(out.clone(), || act(&app, Action::ExportPng));
         assert_eq!(crate::test_helpers::decode_file(&out).data[..4], EDITED);
+        assert!(!app.title().contains("編集済み"), "{}", app.title());
         app.destroy();
     }
 

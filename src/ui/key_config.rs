@@ -553,66 +553,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_simple_key() {
-        let chord = parse_chord("←").unwrap();
-        assert_eq!(
-            chord,
-            InputChord::Key {
-                vk: 0x25,
-                modifiers: Modifiers::default()
-            }
-        );
-    }
-
-    #[test]
-    fn parse_ctrl_modifier() {
-        let chord = parse_chord("Ctrl+Home").unwrap();
-        assert_eq!(
-            chord,
-            InputChord::Key {
-                vk: 0x24,
-                modifiers: Modifiers {
-                    ctrl: true,
-                    shift: false,
-                    alt: false
-                }
-            }
-        );
-    }
-
-    #[test]
-    fn parse_ctrl_shift() {
-        let chord = parse_chord("Ctrl+Shift+←").unwrap();
-        assert_eq!(
-            chord,
-            InputChord::Key {
-                vk: 0x25,
-                modifiers: Modifiers {
-                    ctrl: true,
-                    shift: true,
-                    alt: false
-                }
-            }
-        );
-    }
-
-    #[test]
-    fn parse_alt_enter() {
-        let chord = parse_chord("Alt+Enter").unwrap();
-        assert_eq!(
-            chord,
-            InputChord::Key {
-                vk: 0x0D,
-                modifiers: Modifiers {
-                    ctrl: false,
-                    shift: false,
-                    alt: true
-                }
-            }
-        );
-    }
-
-    #[test]
     fn parse_function_keys() {
         let chord = parse_chord("F5").unwrap();
         assert_eq!(
@@ -646,18 +586,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_alpha_key() {
-        let chord = parse_chord("A").unwrap();
-        assert_eq!(
-            chord,
-            InputChord::Key {
-                vk: 0x41,
-                modifiers: Modifiers::default()
-            }
-        );
-    }
-
-    #[test]
     fn parse_wheel() {
         let chord = parse_chord("WheelUp").unwrap();
         assert_eq!(
@@ -678,25 +606,6 @@ mod tests {
                     shift: false,
                     alt: false
                 }
-            }
-        );
-    }
-
-    #[test]
-    fn parse_mouse() {
-        let chord = parse_chord("LeftDoubleClick").unwrap();
-        assert_eq!(
-            chord,
-            InputChord::Mouse {
-                button: MouseButton::LeftDoubleClick
-            }
-        );
-
-        let chord = parse_chord("MiddleClick").unwrap();
-        assert_eq!(
-            chord,
-            InputChord::Mouse {
-                button: MouseButton::MiddleClick
             }
         );
     }

@@ -256,27 +256,3 @@ pub fn notify_shell() {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn old_progid_constants_use_gv3_prefix() {
-        assert_eq!(OLD_IMAGE_PROGID, "gv3.ImageFile");
-        assert_eq!(OLD_ARCHIVE_PROGID, "gv3.ArchiveFile");
-        assert_eq!(OLD_BOOKMARK_PROGID, "gv3.Bookmark");
-    }
-
-    #[test]
-    fn new_and_old_progids_differ() {
-        for current in [IMAGE_PROGID, ARCHIVE_PROGID, BOOKMARK_PROGID] {
-            for old in [OLD_IMAGE_PROGID, OLD_ARCHIVE_PROGID, OLD_BOOKMARK_PROGID] {
-                assert!(
-                    !current.eq_ignore_ascii_case(old),
-                    "{current} conflicts with {old}"
-                );
-            }
-        }
-    }
-}

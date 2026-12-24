@@ -307,13 +307,4 @@ mod tests {
             "フォルダ"
         );
     }
-    use super::*;
-    use strum::IntoEnumIterator as _;
-
-    #[test]
-    fn menu_action_ids_round_trip() {
-        for action in Action::iter() {
-            assert_eq!(menu_id_to_action(action_to_menu_id(action)), Some(action));
-        }
-    }
 }

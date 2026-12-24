@@ -251,10 +251,36 @@ enum Preparation {
     Complete,
 }
 
+fn serve_once(body: Vec<u8>, interrupted: bool) -> String {
+    use std::io::{BufRead as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        for line in std::io::BufReader::new(stream.try_clone().unwrap()).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        let sent = if interrupted {
+            body.len() / 2
+        } else {
+            body.len()
+        };
+        stream.write_all(&body[..sent]).unwrap();
+    });
+    url
+}
+
 #[test]
 fn preparation_failures_keep_installed_executable() {
-    use std::io::Write as _;
-
     for zipped in [false, true] {
         let mut stops = vec![
             Preparation::Download,
@@ -286,52 +312,34 @@ fn preparation_failures_keep_installed_executable() {
             if let Some(name) = blocked {
                 std::fs::create_dir(work.join(name)).unwrap();
             }
+            let body = if zipped {
+                crate::test_helpers::create_test_zip_buffer(&[
+                    ("ぐらびゅ.exe", b"new"),
+                    ("extra.txt", b"extra"),
+                ])
+            } else {
+                b"new".to_vec()
+            };
+            let server = serve_once(body, stop == Preparation::Download);
             let info = UpdateInfo {
                 current_version: "1.0.0".into(),
                 latest_version: "2.0.0".into(),
-                download_url: if zipped { "v2.zip" } else { "v2.exe" }.into(),
+                download_url: format!("{server}/v2.{}", if zipped { "zip" } else { "exe" }),
                 is_newer: true,
             };
             let mut reached_launch = false;
-            let result = prepare_update_with(
-                &info,
-                &installed,
-                &work,
-                |url, download| {
-                    assert_eq!(url, info.download_url);
-                    assert_eq!(download, work.join("download"));
-                    if stop == Preparation::Download {
-                        std::fs::write(download, b"partial")?;
-                        anyhow::bail!("ダウンロード中断");
-                    }
-                    if zipped {
-                        let mut zip = zip::ZipWriter::new(std::fs::File::create(download)?);
-                        let options = zip::write::SimpleFileOptions::default();
-                        for (name, bytes) in
-                            [("ぐらびゅ.exe", &b"new"[..]), ("extra.txt", &b"extra"[..])]
-                        {
-                            zip.start_file(name, options)?;
-                            zip.write_all(bytes)?;
-                        }
-                        zip.finish()?;
-                    } else {
-                        std::fs::write(download, b"new")?;
-                    }
-                    Ok(())
-                },
-                |batch| {
-                    reached_launch = true;
-                    assert_eq!(batch, work.join("update.bat"));
-                    assert_eq!(std::fs::read(work.join("update.exe"))?, b"new");
-                    if zipped {
-                        assert_eq!(std::fs::read(work.join("extra.txt"))?, b"extra");
-                    }
-                    if stop == Preparation::Launch {
-                        anyhow::bail!("起動失敗");
-                    }
-                    Ok(())
-                },
-            );
+            let result = prepare_update_with(&info, &installed, &work, |batch| {
+                reached_launch = true;
+                assert_eq!(batch, work.join("update.bat"));
+                assert_eq!(std::fs::read(work.join("update.exe"))?, b"new");
+                if zipped {
+                    assert_eq!(std::fs::read(work.join("extra.txt"))?, b"extra");
+                }
+                if stop == Preparation::Launch {
+                    anyhow::bail!("起動失敗");
+                }
+                Ok(())
+            });
             assert_eq!(result.is_ok(), stop == Preparation::Complete, "{stop:?}");
             assert_eq!(
                 reached_launch,

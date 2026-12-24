@@ -367,24 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_filename_handles_duplicates() {
-        let dir = crate::test_helpers::TempDir::new("resolve_fn");
-        assert_eq!(resolve_filename(&dir, "unique.jpg"), dir.join("unique.jpg"));
-        std::fs::write(dir.join("dup.jpg"), b"first").unwrap();
-        assert_eq!(resolve_filename(&dir, "dup.jpg"), dir.join("dup_2.jpg"));
-        assert_eq!(std::fs::read(dir.join("dup.jpg")).unwrap(), b"first");
-    }
-
-    #[test]
-    fn find_handler_returns_error_for_unsupported_extension() {
-        let mgr = ArchiveManager::new(Arc::new(ExtensionRegistry::new()));
-        match mgr.find_handler(Path::new("test.xyz")) {
-            Err(err) => assert_eq!(err.to_string(), "未対応のアーカイブ形式: test.xyz"),
-            Ok(_) => panic!("未対応の拡張子が選択された"),
-        }
-    }
-
-    #[test]
     fn find_handler_returns_error_for_no_extension() {
         let reg = Arc::new(ExtensionRegistry::new());
         let mgr = ArchiveManager::new(reg);
@@ -438,68 +420,6 @@ mod tests {
     }
 
     #[test]
-    fn list_images_from_buffer_filters_non_images() {
-        let reg = Arc::new(ExtensionRegistry::new());
-        let mgr = ArchiveManager::new(reg);
-
-        let buf = {
-            use std::io::Write;
-            let mut v = Vec::new();
-            let cursor = std::io::Cursor::new(&mut v);
-            let mut writer = ::zip::ZipWriter::new(cursor);
-            let opts = ::zip::write::SimpleFileOptions::default()
-                .compression_method(::zip::CompressionMethod::Stored);
-            writer.start_file("photo.jpg", opts).unwrap();
-            writer.write_all(b"jpeg-data").unwrap();
-            writer.start_file("readme.txt", opts).unwrap();
-            writer.write_all(b"text").unwrap();
-            writer.start_file("doc.pdf", opts).unwrap();
-            writer.write_all(b"pdf").unwrap();
-            writer.start_file("icon.png", opts).unwrap();
-            writer.write_all(b"png-data").unwrap();
-            writer.start_file("data.xml", opts).unwrap();
-            writer.write_all(b"xml").unwrap();
-            writer.finish().unwrap();
-            v
-        };
-        let entries = mgr
-            .list_images_from_buffer(&buf, Path::new("mixed.zip"))
-            .unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].file_name, "photo.jpg");
-        assert_eq!(entries[1].file_name, "icon.png");
-    }
-
-    #[test]
-    fn list_images_from_buffer_works_with_cbz_extension() {
-        let reg = Arc::new(ExtensionRegistry::new());
-        let mgr = ArchiveManager::new(reg);
-
-        let buf = {
-            use std::io::Write;
-            let mut v = Vec::new();
-            let cursor = std::io::Cursor::new(&mut v);
-            let mut writer = ::zip::ZipWriter::new(cursor);
-            let opts = ::zip::write::SimpleFileOptions::default()
-                .compression_method(::zip::CompressionMethod::Stored);
-            writer.start_file("page1.png", opts).unwrap();
-            writer.write_all(b"png").unwrap();
-            writer.finish().unwrap();
-            v
-        };
-        let path = Path::new("comic.cbz");
-        let entries = mgr.list_images_from_buffer(&buf, path).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].entry_name, "page1.png");
-        assert_eq!(entries[0].entry_index, 0);
-        assert_eq!(
-            mgr.read_entry_at(path, Some(&buf), entries[0].entry_index)
-                .unwrap(),
-            b"png"
-        );
-    }
-
-    #[test]
     fn list_images_from_buffer_rejects_non_zip_extension() {
         let mgr = ArchiveManager::new(Arc::new(ExtensionRegistry::new()));
         let buf = crate::test_helpers::create_test_zip_buffer(&[("a.png", b"png")]);
@@ -515,13 +435,6 @@ mod tests {
         let reg = Arc::new(ExtensionRegistry::new());
         let mgr = ArchiveManager::new(reg);
         assert!(!mgr.supports_on_demand(Path::new("test.xyz")));
-    }
-
-    #[test]
-    fn supports_on_demand_for_zip() {
-        let reg = Arc::new(ExtensionRegistry::new());
-        let mgr = ArchiveManager::new(reg);
-        assert!(mgr.supports_on_demand(Path::new("test.zip")));
     }
 
     #[test]

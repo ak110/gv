@@ -3,6 +3,9 @@ mod context_menu;
 pub mod file_operations;
 mod sendto;
 
+#[cfg(test)]
+mod registration_tests;
+
 use anyhow::Result;
 
 pub fn register_all() -> Result<()> {

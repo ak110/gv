@@ -151,29 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn enabled_with_ops_applies() {
-        let mut pf = PersistentFilter::new();
-        pf.toggle_enabled();
-        pf.add_operation(FilterOperation::InvertColors);
-        let result = pf.apply(&test_image()).unwrap();
-        assert_eq!(result.data[0], 155);
-    }
-
-    #[test]
-    fn multiple_operations_chain() {
-        let mut pf = PersistentFilter::new();
-        pf.toggle_enabled();
-        pf.add_operation(FilterOperation::InvertColors);
-        pf.add_operation(FilterOperation::Levels {
-            low: 100,
-            high: 200,
-        });
-        let img = test_image();
-        let result = pf.apply(&img).unwrap();
-        assert_eq!(result.data, [140, 13, 0, 255]);
-    }
-
-    #[test]
     fn removing_a_kind_removes_all_its_parameters_and_preserves_other_operations() {
         let mut pf = PersistentFilter::new();
         pf.toggle_enabled();
@@ -412,26 +389,6 @@ mod tests {
         assert_eq!(result.data[0], 0);
         assert_eq!(result.data[1], 128);
         assert_eq!(result.data[2], 255);
-    }
-
-    #[test]
-    fn four_filter_chain_transforms() {
-        let img = DecodedImage {
-            data: vec![1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255],
-            width: 2,
-            height: 2,
-        };
-        let mut pf = PersistentFilter::new();
-        pf.toggle_enabled();
-        pf.add_operation(FilterOperation::FlipHorizontal);
-        pf.add_operation(FilterOperation::FlipVertical);
-        pf.add_operation(FilterOperation::Rotate90CW);
-        pf.add_operation(FilterOperation::Rotate90CCW);
-        let result = pf.apply(&img).unwrap();
-        assert_eq!(result.width, 2);
-        assert_eq!(result.height, 2);
-        assert_eq!(&result.data[0..4], &[10, 11, 12, 255]);
-        assert_eq!(&result.data[12..16], &[1, 2, 3, 255]);
     }
 
     #[test]

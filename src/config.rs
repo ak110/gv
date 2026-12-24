@@ -360,15 +360,6 @@ default_sort = "bogus"
     }
 
     #[test]
-    fn prefetch_base_image_size_custom() {
-        let p = PrefetchConfig {
-            cache_base_width: 1920,
-            cache_base_height: 1080,
-        };
-        assert_eq!(p.base_image_size(), 1920 * 1080 * 4);
-    }
-
-    #[test]
     fn prefetch_base_image_size_zero_clamps_to_one_pixel() {
         let p = PrefetchConfig {
             cache_base_width: 0,

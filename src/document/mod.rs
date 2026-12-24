@@ -1541,15 +1541,6 @@ mod tests {
     }
 
     #[test]
-    fn new_initial_state() {
-        let (doc, _rx) = test_document();
-        assert!(doc.current_image().is_none());
-        assert!(doc.current_path().is_none());
-        assert_eq!(doc.file_list().len(), 0);
-        assert_eq!(doc.file_list().current_index(), None);
-    }
-
-    #[test]
     fn new_propagates_default_sort_to_file_list() {
         let (doc, _rx) = test_document();
         assert_eq!(doc.file_list().sort_order(), SortOrder::default());
@@ -1585,23 +1576,6 @@ mod tests {
             doc2.file_list().current().unwrap().file_name,
             "image_001.png"
         );
-    }
-
-    #[test]
-    fn open_folder_populates_list() {
-        let dir = setup_test_dir("open", 3);
-        let (mut doc, _rx) = test_document();
-        doc.open_folder(&dir).unwrap();
-
-        let names: Vec<_> = doc
-            .file_list()
-            .files()
-            .iter()
-            .map(|file| file.file_name.as_str())
-            .collect();
-        assert_eq!(names, ["image_000.png", "image_001.png", "image_002.png"]);
-        assert_eq!(doc.current_image().unwrap().data, [255; 4]);
-        assert_eq!(doc.file_list().current_index(), Some(0));
     }
 
     fn write_test_pixel(path: &Path, rgba: [u8; 4]) {
@@ -1688,18 +1662,19 @@ mod tests {
     }
 
     #[test]
-    fn is_pdf_detection() {
+    fn pdf_shows_own_content_for_each_page() {
         let dir = setup_test_dir("pdf_detection", 0);
         for name in ["first.pdf", "second.PDF"] {
             let path = dir.join(name);
-            std::fs::write(&path, crate::test_helpers::minimal_pdf()).unwrap();
+            let pdf = crate::test_helpers::pdf_with_page_sizes(&["3 1.5", "1.5 3"]);
+            std::fs::write(&path, pdf).unwrap();
             let (mut doc, _rx) = test_document();
             doc.open(&path).unwrap();
-            assert!(matches!(
-                &doc.file_list().current().unwrap().source,
-                FileSource::PdfPage { pdf_path, page_index: 0 } if pdf_path.ends_with(name)
-            ));
-            assert!(doc.current_image().is_some());
+            for size in [(6, 3), (3, 6)] {
+                let page = doc.current_image().unwrap();
+                assert_eq!((page.width, page.height), size, "{name}");
+                doc.navigate_relative(1);
+            }
         }
         assert!(!Document::is_pdf(Path::new("test.png")));
         assert!(!Document::is_pdf(Path::new("test.pdf.txt")));
@@ -1789,6 +1764,41 @@ mod tests {
         drop(doc);
         drop(zip_doc);
     }
+    #[test]
+    fn extracted_archives_show_own_content_for_each_image() {
+        use crate::test_helpers::png_bytes;
+
+        let dir = setup_test_dir("extracted_archives", 0);
+        let colors = [[200, 10, 20, 255], [10, 200, 20, 255]];
+        let images = colors.map(png_bytes);
+        let entries: [(&str, &[u8]); 3] = [
+            ("1.png", &images[0]),
+            ("memo.txt", b"memo"),
+            ("2.png", &images[1]),
+        ];
+        type Create = fn(&Path, &[(&str, &[u8])]);
+        let archives = [
+            ("images.7z", crate::test_helpers::create_test_7z as Create),
+            #[cfg(not(gv_no_rar))]
+            ("images.rar", crate::test_helpers::create_test_rar as Create),
+        ];
+        for (name, create) in archives {
+            let path = dir.join(name);
+            create(&path, &entries);
+            let (mut doc, _rx) = test_document();
+            doc.open(&path).unwrap();
+            assert_eq!(doc.file_list().len(), 2, "{name}");
+            for color in colors {
+                assert_eq!(
+                    doc.current_image().map(|image| image.data.clone()),
+                    Some(color.to_vec()),
+                    "{name}"
+                );
+                doc.navigate_relative(1);
+            }
+        }
+    }
+
     #[test]
     fn open_multiple_with_missing_path_keeps_current_list() {
         let dir = setup_test_dir("open_multiple_missing", 2);

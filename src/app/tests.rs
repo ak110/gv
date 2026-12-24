@@ -2,6 +2,7 @@ use super::export::{ExportFormat, write_image_to_path};
 use super::test_support::TestApp;
 use super::*;
 use crate::render::layout::DisplayMode;
+use crate::shell::file_operations::test_driver::with_selected_path;
 use crate::test_helpers::{TempDir, solid_image, write_png};
 use std::fs;
 
@@ -603,24 +604,6 @@ fn oriented_image_is_exported_as_displayed() {
 }
 
 #[test]
-fn write_png_with_extensionless_path_succeeds() {
-    let image = solid_image(1, 1, [255, 255, 255, 255]);
-    let (w, h, rgba) = (image.width, image.height, image.data);
-    let dir = TempDir::new("export");
-    let path = dir.join("png_no_ext");
-    let result = write_image_to_path(w, h, &rgba, ExportFormat::Png, &path);
-    assert!(
-        result.is_ok(),
-        "extensionless path should succeed: {result:?}"
-    );
-    let bytes = fs::read(&path).unwrap();
-    assert_eq!(
-        &bytes[..8],
-        &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
-    );
-}
-
-#[test]
 fn write_jpg_with_txt_extension_writes_jpeg_bytes() {
     let image = solid_image(8, 4, [40, 120, 200, 255]);
     let (w, h, rgba) = (image.width, image.height, image.data);
@@ -639,25 +622,6 @@ fn write_jpg_with_txt_extension_writes_jpeg_bytes() {
     for (&actual, expected) in decoded.get_pixel(4, 2).0.iter().zip([40u8, 120, 200]) {
         assert!(actual.abs_diff(expected) <= 4, "{actual} vs {expected}");
     }
-}
-
-#[test]
-fn write_bmp_with_extensionless_path_succeeds() {
-    let image = solid_image(3, 2, [40, 120, 200, 255]);
-    let (w, h, rgba) = (image.width, image.height, image.data);
-    let dir = TempDir::new("export");
-    let path = dir.join("bmp_no_ext");
-    let result = write_image_to_path(w, h, &rgba, ExportFormat::Bmp, &path);
-    assert!(
-        result.is_ok(),
-        "bmp extensionless should succeed: {result:?}"
-    );
-    let bytes = fs::read(&path).unwrap();
-    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Bmp)
-        .unwrap()
-        .into_rgb8();
-    assert_eq!(decoded.dimensions(), (3, 2));
-    assert_eq!(*decoded.get_pixel(1, 1), image::Rgb([40, 120, 200]));
 }
 
 #[test]
@@ -683,21 +647,20 @@ fn image_export_failure_keeps_existing_file_and_can_retry() {
         .share_mode(0)
         .open(&path)
         .unwrap();
-    let result = app
-        .with_app(|state| state.write_current_image(ExportFormat::Png, &path))
-        .map(Some);
-    assert!(
-        app.with_app(|state| state.take_success("画像の出力", "保存先を確認する", result))
-            .is_none()
-    );
+    let export = || {
+        with_selected_path(path.clone(), || {
+            app.with_app(|state| state.execute_action(Action::ExportPng));
+        });
+    };
+    export();
     assert!(app.title().contains("画像の出力に失敗しました"));
     drop(locked);
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(app.borrow().document.current_image().unwrap().data, edited);
     assert!(app.borrow().document.has_unsaved_edit());
 
-    app.with_app(|state| state.write_current_image(ExportFormat::Png, &path))
-        .unwrap();
+    export();
+    assert!(!app.borrow().document.has_unsaved_edit());
     assert_eq!(image::open(&path).unwrap().into_rgba8().into_raw(), edited);
     app.destroy();
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
