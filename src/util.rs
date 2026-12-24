@@ -34,35 +34,79 @@ pub fn text_width(dc: HDC, text: &str) -> i32 {
     offsets[offsets.len() - 1]
 }
 
-/// `limit`の幅に収まらない名前の中間を「…」にし、先頭と末尾を残す。 (pyfltr: allow-comment)
-pub fn shorten_middle(dc: HDC, name: &str, limit: i32) -> String {
-    shorten_by_offsets(name, limit, &text_offsets(dc, name), text_width(dc, "…"))
+/// `limit`の幅に収まらない名前の途中を「…」にする。`neighbors`の名前と違う部分は隠さない。 (pyfltr: allow-comment)
+pub fn shorten_middle(dc: HDC, name: &str, neighbors: &[&str], limit: i32) -> String {
+    let offsets = text_offsets(dc, name);
+    shorten_by_offsets(name, neighbors, limit, &offsets, text_width(dc, "…"))
 }
 
-/// 末尾に幅の半分を割り当てるのは、全角の先頭に幅を取られて末尾の番号が欠けるのを防ぐため。 (pyfltr: allow-comment)
-fn shorten_by_offsets(name: &str, limit: i32, offsets: &[i32], ellipsis: i32) -> String {
+fn shorten_by_offsets(
+    name: &str,
+    neighbors: &[&str],
+    limit: i32,
+    offsets: &[i32],
+    ellipsis: i32,
+) -> String {
     let full = offsets[offsets.len() - 1];
     if full <= limit {
         return name.to_string();
     }
     // 濁点などの結合文字を、前の文字から切り離さない (pyfltr: allow-comment)
+    let chars: Vec<&str> = name.graphemes(true).collect();
+    let end = chars.len();
     let mut units = 0;
-    let bounds: Vec<(usize, i32)> = name
-        .grapheme_indices(true)
-        .map(|(at, grapheme)| {
-            let offset = offsets[units];
-            units += grapheme.encode_utf16().count();
-            (at, offset)
+    let mut starts = vec![0];
+    for char in &chars {
+        units += char.encode_utf16().count();
+        starts.push(offsets[units]);
+    }
+    let tail_width = |tail: usize| ellipsis + full - starts[tail];
+    let head_for = |tail: usize| {
+        starts[..tail]
+            .partition_point(|start| start + tail_width(tail) <= limit)
+            .checked_sub(1)
+    };
+
+    // 全角の先頭に幅を取られて末尾の番号が欠けないよう、末尾に幅の半分を割り当てる (pyfltr: allow-comment)
+    let default_tail = (0..end)
+        .find(|&tail| tail_width(tail) <= limit / 2)
+        .unwrap_or(end);
+    let extension = chars.iter().rposition(|&char| char == ".").unwrap_or(end);
+    let cuts: Vec<(usize, usize)> = (1..=end)
+        .filter(|&tail| tail <= extension || tail == end || tail == default_tail)
+        .filter_map(|tail| head_for(tail).map(|head| (head, tail)))
+        .collect();
+
+    let differences: Vec<usize> = neighbors
+        .iter()
+        .filter(|&&neighbor| neighbor != name)
+        .map(|neighbor| {
+            let pairs = chars.iter().zip(neighbor.graphemes(true));
+            pairs.take_while(|&(&a, b)| a == b).count()
         })
         .collect();
-    let tail = bounds.partition_point(|&(_, offset)| ellipsis + full - offset > limit / 2);
-    let (tail_at, tail_offset) = bounds.get(tail).copied().unwrap_or((name.len(), full));
-    let head_at = bounds[..tail]
+    let numbers: Vec<(usize, usize)> = differences
         .iter()
-        .rev()
-        .find(|&&(_, offset)| offset + ellipsis + full - tail_offset <= limit)
-        .map_or(0, |&(at, _)| at);
-    format!("{}…{}", &name[..head_at], &name[tail_at..])
+        .map(|&at| digits_around(&chars, at))
+        .collect();
+    let points: Vec<(usize, usize)> = differences.iter().map(|&at| (at, at + 1)).collect();
+    let (head, tail) = [numbers, points, Vec::new()]
+        .iter()
+        .find_map(|shown| {
+            cuts.iter()
+                .filter(|&&(head, tail)| shown.iter().all(|&(from, to)| to <= head || tail <= from))
+                .min_by_key(|&&(_, tail)| tail.abs_diff(default_tail))
+        })
+        .copied()
+        .unwrap_or((0, end));
+    format!("{}…{}", chars[..head].concat(), chars[tail..].concat())
+}
+
+fn digits_around(chars: &[&str], at: usize) -> (usize, usize) {
+    let is_digit = |char: &&&str| char.chars().all(|c| c.is_ascii_digit());
+    let before = chars[..at].iter().rev().take_while(is_digit).count();
+    let after = chars[at..].iter().take_while(is_digit).count();
+    (at - before, at + after.max(1))
 }
 
 pub fn strip_extended_length_prefix(path: &Path) -> PathBuf {
@@ -172,23 +216,47 @@ mod tests {
             offsets
         };
         let long = "20260812 北海道旅行 富良野 IMG_0013.png";
-        for (name, limit, expected) in [
-            ("短い.png", 8, "短い.png"),
-            (long, 40, long),
-            (long, 22, "20260812 北…G_0013.png"),
+        let screenshot = "Screenshot_20260812-091500_Chrome.png";
+        for (name, neighbors, limit, expected) in [
+            ("短い.png", vec![], 8, "短い.png"),
+            (long, vec![], 40, long),
+            (long, vec![], 22, "20260812 北…G_0013.png"),
+            (
+                long,
+                vec!["20260812 北海道旅行 富良野 IMG_0012.png"],
+                22,
+                "20260812 北…G_0013.png",
+            ),
             (
                 "スクリーンショット 2026-08-12 123456.png",
+                vec![],
                 22,
                 "スクリーン…123456.png",
             ),
             (
+                screenshot,
+                vec!["Screenshot_20260811-091500_Chrome.png"],
+                26,
+                "Screenshot_20260812…me.png",
+            ),
+            (
+                screenshot,
+                vec!["Screenshot_20260812-091459_Chrome.png"],
+                26,
+                "Screensh…091500_Chrome.png",
+            ),
+            (
                 "か\u{3099}か\u{3099}か\u{3099}か\u{3099}",
+                vec![],
                 7,
                 "か\u{3099}か\u{3099}…か\u{3099}",
             ),
-            ("👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧", 6, "👨‍👩‍👧…👨‍👩‍👧"),
+            ("👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧👨‍👩‍👧", vec![], 6, "👨‍👩‍👧…👨‍👩‍👧"),
         ] {
-            assert_eq!(shorten_by_offsets(name, limit, &offsets(name), 1), expected);
+            assert_eq!(
+                shorten_by_offsets(name, &neighbors, limit, &offsets(name), 1),
+                expected
+            );
         }
     }
 

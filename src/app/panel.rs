@@ -122,9 +122,11 @@ impl AppWindow {
                     let idx = dispinfo.item.iItem as usize;
                     let files = self.document.file_list().files();
                     if let Some(info) = files.get(idx) {
-                        let label = self
-                            .file_list_panel
-                            .format_label(info, self.document.is_unsaved(&info.source));
+                        let label = self.file_list_panel.format_label(
+                            files,
+                            idx,
+                            self.document.is_unsaved(&info.source),
+                        );
                         let max = dispinfo.item.cchTextMax as usize;
                         if max > 0 && !dispinfo.item.pszText.0.is_null() {
                             let mut wide: Vec<u16> = label.encode_utf16().collect();

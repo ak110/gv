@@ -161,7 +161,14 @@ impl FileListPanel {
         }
     }
 
-    pub fn format_label(&self, info: &FileInfo, unsaved: bool) -> String {
+    pub fn format_label(&self, files: &[FileInfo], index: usize, unsaved: bool) -> String {
+        let info = &files[index];
+        let neighbors: Vec<&str> = [index.checked_sub(1), index.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|at| files.get(at))
+            .map(|neighbor| neighbor.file_name.as_str())
+            .collect();
         let mark = if info.marked { "\u{2605}" } else { "\u{3000}" };
         let unsaved_mark = if unsaved { "\u{FF0A}" } else { "" };
         let marks = format!("{mark} {unsaved_mark}");
@@ -171,7 +178,7 @@ impl FileListPanel {
             let font = SendMessageW(self.listview, WM_GETFONT, None, None);
             let previous = SelectObject(dc, HGDIOBJ(font.0 as *mut _));
             let limit = COLUMN_WIDTH - COLUMN_PADDING - text_width(dc, &marks);
-            let name = shorten_middle(dc, &info.file_name, limit);
+            let name = shorten_middle(dc, &info.file_name, &neighbors, limit);
             SelectObject(dc, previous);
             ReleaseDC(Some(self.listview), dc);
             name

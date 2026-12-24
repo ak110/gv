@@ -25,7 +25,7 @@ pub fn message_line_with_name(name: &str, suffix: &str) -> String {
         let dc = CreateCompatibleDC(None);
         let frame = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
         let limit = DIALOG_WIDTH - (frame + MARGIN) * 2 - text_width(dc, suffix);
-        let name = shorten_middle(dc, name, limit);
+        let name = shorten_middle(dc, name, &[], limit);
         let _ = DeleteDC(dc);
         name
     };
