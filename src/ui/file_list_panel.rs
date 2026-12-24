@@ -1,14 +1,20 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::InvalidateRect;
+use windows::Win32::Graphics::Gdi::{GetDC, HGDIOBJ, InvalidateRect, ReleaseDC, SelectObject};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::file_info::FileInfo;
+use crate::util::{shorten_middle, text_width};
 
 pub const FILE_LIST_CONTROL_ID: u16 = 0x100;
 
 const DEFAULT_WIDTH: i32 = 250;
+
+const COLUMN_WIDTH: i32 = DEFAULT_WIDTH - 24;
+
+/// ListViewが列の左右に空ける余白。文字がこれを除いた幅を超えると、末尾が省略される。 (pyfltr: allow-comment)
+const COLUMN_PADDING: i32 = 6;
 
 const SUBCLASS_ID: usize = 1;
 
@@ -70,7 +76,7 @@ impl FileListPanel {
         let mut col = LVCOLUMNW {
             mask: LVCOLUMNW_MASK(LVCF_WIDTH.0 | LVCF_FMT.0),
             fmt: LVCOLUMNW_FORMAT(LVCFMT_LEFT.0),
-            cx: DEFAULT_WIDTH - 24,
+            cx: COLUMN_WIDTH,
             ..Default::default()
         };
         unsafe {
@@ -155,10 +161,22 @@ impl FileListPanel {
         }
     }
 
-    pub fn format_label(info: &FileInfo, unsaved: bool) -> String {
+    pub fn format_label(&self, info: &FileInfo, unsaved: bool) -> String {
         let mark = if info.marked { "\u{2605}" } else { "\u{3000}" };
         let unsaved_mark = if unsaved { "\u{FF0A}" } else { "" };
-        format!("{mark} {unsaved_mark}{}", info.file_name)
+        let marks = format!("{mark} {unsaved_mark}");
+        // SAFETY: fontはListViewが所有する描画用フォントで、dcはReleaseDCまで有効である。
+        let name = unsafe {
+            let dc = GetDC(Some(self.listview));
+            let font = SendMessageW(self.listview, WM_GETFONT, None, None);
+            let previous = SelectObject(dc, HGDIOBJ(font.0 as *mut _));
+            let limit = COLUMN_WIDTH - COLUMN_PADDING - text_width(dc, &marks);
+            let name = shorten_middle(dc, &info.file_name, limit);
+            SelectObject(dc, previous);
+            ReleaseDC(Some(self.listview), dc);
+            name
+        };
+        format!("{marks}{name}")
     }
 
     pub fn set_selection(&self, index: usize) {

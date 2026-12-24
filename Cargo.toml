@@ -65,6 +65,7 @@ fast_image_resize = { version = "6", features = ["rayon"] }
 memmap2 = "0.9"
 kamadak-exif = "0.6"
 getrandom = "0.4"
+unicode-segmentation = "1"
 
 # Linuxからのクロスビルドは`--cfg gv_no_rar`でRAR展開を除外する。
 # unrar_sysのbuild.rsがビルドするマシンでWindows向けかを判定し、クロスビルドでリンクに失敗するため。

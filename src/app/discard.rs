@@ -2,7 +2,7 @@ use windows::Win32::Foundation::HWND;
 
 use super::{AppWindow, next_action};
 use crate::file_info::FileInfo;
-use crate::ui::confirm_dialog::message_line_fits;
+use crate::ui::confirm_dialog::message_line_with_name;
 
 const UNSAVED: &str = "編集を保存していない画像があります。";
 
@@ -82,13 +82,10 @@ impl DiscardPrompt {
         } else {
             String::new()
         };
-        let name = shorten_name(first, |name| message_line_fits(&format!("{name}{count}")));
+        let names = message_line_with_name(first, &count);
         Some(Self {
             operation,
-            message: format!(
-                "{}\n{name}{count}\n{}",
-                operation.reason, operation.question
-            ),
+            message: format!("{}\n{names}\n{}", operation.reason, operation.question),
         })
     }
 
@@ -114,22 +111,6 @@ impl DiscardPrompt {
 
 pub(super) fn confirm_discard(hwnd: HWND, prompt: Option<&DiscardPrompt>) -> bool {
     prompt.is_none_or(|prompt| prompt.confirm(hwnd))
-}
-
-fn shorten_name(name: &str, fits: impl Fn(&str) -> bool) -> String {
-    if fits(name) {
-        return name.to_string();
-    }
-    let chars: Vec<char> = name.chars().collect();
-    (0..chars.len())
-        .rev()
-        .map(|kept| {
-            let head: String = chars[..kept / 2].iter().collect();
-            let tail: String = chars[chars.len() - kept.div_ceil(2)..].iter().collect();
-            format!("{head}…{tail}")
-        })
-        .find(|shortened| fits(shortened))
-        .unwrap_or_default()
 }
 
 impl AppWindow {
@@ -410,6 +391,40 @@ mod tests {
     }
 
     #[test]
+    fn file_list_distinguishes_long_names_that_differ_only_in_last_number() {
+        let dir = TempDir::new("list_long_names");
+        for number in 1..=4 {
+            write_png(
+                &dir.join(format!(
+                    "20260812 北海道旅行 富良野のラベンダー畑と十勝岳 IMG_{number:04}.png"
+                )),
+                &solid_image(4, 4, [200, 200, 200, 255]),
+            );
+        }
+        let app = TestApp::new();
+        app.with_app(|state| state.document.open_folder(&dir).unwrap());
+        app.with_app(AppWindow::process_document_events);
+        act(&app, Action::ToggleFileList);
+        act(&app, Action::NavigateForward);
+        act(&app, Action::MarkSet);
+        act(&app, Action::NavigateForward);
+        edit(&app);
+        act(&app, Action::NavigateForward);
+        act(&app, Action::MarkSet);
+        edit(&app);
+        for ((label, number), marks) in
+            listed_labels(&app)
+                .iter()
+                .zip(1..)
+                .zip(["\u{3000} ", "★ ", "\u{3000} ＊", "★ ＊"])
+        {
+            assert!(label.starts_with(&format!("{marks}20260812")), "{label}");
+            assert!(label.ends_with(&format!("{number:04}.png")), "{label}");
+        }
+        app.destroy();
+    }
+
+    #[test]
     fn operations_that_lose_kept_edits_ask_first() {
         for action in [Action::CloseAll, Action::MarkedRemoveFromList, Action::Exit] {
             let dir = TempDir::new("edit_lost");
@@ -534,7 +549,12 @@ mod tests {
                 line.contains('…') && line.ends_with(".png など2枚"),
                 "{line}"
             );
-            assert!(many.message.lines().all(message_line_fits), "{line}");
+            assert!(
+                many.message
+                    .lines()
+                    .all(|line| message_line_with_name(line, "") == line),
+                "{line}"
+            );
         }
     }
 }

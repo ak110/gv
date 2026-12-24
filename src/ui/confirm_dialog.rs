@@ -2,11 +2,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use anyhow::Result;
-use windows::Win32::Foundation::{HWND, SIZE};
-use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, GetTextExtentPoint32W};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::dialog::{CANCEL_LABEL, client_size, create_control, show_dialog};
+use crate::util::{shorten_middle, text_width};
 
 const DIALOG_WIDTH: i32 = 400;
 const MARGIN: i32 = 12;
@@ -18,17 +19,17 @@ const CONFIRM_ID: i32 = 1;
 const CANCEL_ID: i32 = 2;
 const SS_NOPREFIX: u32 = 0x80;
 
-/// 本文の1行が折り返さずに収まるか。本文の部品にはフォントを設定していないため、既定のフォントで測る。 (pyfltr: allow-comment)
-pub fn message_line_fits(line: &str) -> bool {
-    let wide: Vec<u16> = line.encode_utf16().collect();
-    let mut size = SIZE::default();
-    let frame = unsafe {
+/// 本文の部品にはフォントを設定していないため、既定のフォントで測る。 (pyfltr: allow-comment)
+pub fn message_line_with_name(name: &str, suffix: &str) -> String {
+    let name = unsafe {
         let dc = CreateCompatibleDC(None);
-        let _ = GetTextExtentPoint32W(dc, &wide, &raw mut size);
+        let frame = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+        let limit = DIALOG_WIDTH - (frame + MARGIN) * 2 - text_width(dc, suffix);
+        let name = shorten_middle(dc, name, limit);
         let _ = DeleteDC(dc);
-        GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)
+        name
     };
-    size.cx <= DIALOG_WIDTH - (frame + MARGIN) * 2
+    format!("{name}{suffix}")
 }
 
 pub fn show_confirm_dialog(
