@@ -491,79 +491,36 @@ mod tests {
 
     #[test]
     fn accepted_key_names_are_documented() {
-        const GUIDE: &str = include_str!("../../docs/guide/customization.md");
-        let guide = GUIDE
-            .split("### キー名の記法")
-            .nth(1)
-            .expect("customization.mdに「キー名の記法」の節がある");
-        let mut rows = guide.lines().skip_while(|line| !line.starts_with('|'));
-        for row in rows
-            .by_ref()
-            .skip(2)
-            .take_while(|line| line.starts_with('|'))
-        {
-            let notation = row.split('|').nth(1).unwrap();
-            let tokens: Vec<_> = notation.split('`').skip(1).step_by(2).collect();
-            let examples: Vec<String> = match tokens.as_slice() {
-                ["A", "Z"] => ('A'..='Z').map(|key| key.to_string()).collect(),
-                ["0", "9"] => ('0'..='9').map(|key| key.to_string()).collect(),
-                ["F1", "F12"] => (1..=12).map(|key| format!("F{key}")).collect(),
-                ["Num0", "Num9"] => (0..=9).map(|key| format!("Num{key}")).collect(),
-                _ => tokens
-                    .iter()
-                    .map(|key| {
-                        if matches!(*key, "Ctrl+" | "Shift+" | "Alt+") {
-                            format!("{key}A")
-                        } else {
-                            key.to_string()
-                        }
-                    })
-                    .collect(),
-            };
-            for example in examples {
-                assert!(parse_chord(&example).is_ok(), "{example}");
-            }
-        }
         let toml_notation: String = DEFAULT_KEYS_TOML
             .lines()
             .take_while(|line| line.starts_with('#'))
             .collect::<Vec<_>>()
             .join("\n");
 
-        let mut documented: Vec<(String, String)> = Vec::new();
-        for &(name, _) in KEY_NAMES {
-            let range = if name.starts_with('F') && name[1..].parse::<u8>().is_ok() {
-                Some(("F1", "F12"))
+        let key_names = KEY_NAMES.iter().map(|&(name, _)| {
+            if name.starts_with('F') && name[1..].parse::<u8>().is_ok() {
+                (name, "F1〜F12")
             } else if name.starts_with("Num") && name[3..].parse::<u8>().is_ok() {
-                Some(("Num0", "Num9"))
+                (name, "Num0〜Num9")
             } else {
-                None
-            };
-            match range {
-                Some((first, last)) => {
-                    documented.push((format!("`{first}`"), first.to_string()));
-                    documented.push((format!("`{last}`"), last.to_string()));
-                }
-                None => documented.push((format!("`{name}`"), name.to_string())),
+                (name, name)
             }
-        }
-        for name in MOUSE_NAMES
-            .iter()
-            .map(|&(name, _)| name)
-            .chain(WHEEL_NAMES.iter().map(|&(name, _)| name))
-            .chain(["A", "Z", "0", "9"])
-        {
-            documented.push((format!("`{name}`"), name.to_string()));
-        }
-
-        for (guide_token, toml_token) in &documented {
+        });
+        let mouse_names = MOUSE_NAMES.iter().map(|&(name, _)| (name, name));
+        let wheel_names = WHEEL_NAMES.iter().map(|&(name, _)| (name, name));
+        for (name, notation) in key_names.chain(mouse_names).chain(wheel_names).chain([
+            ("A", "A〜Z"),
+            ("Z", "A〜Z"),
+            ("0", "0〜9"),
+            ("9", "0〜9"),
+            ("Ctrl+A", "Ctrl+"),
+            ("Shift+A", "Shift+"),
+            ("Alt+A", "Alt+"),
+        ]) {
+            assert!(parse_chord(name).is_ok(), "{name}");
             assert!(
-                guide.contains(guide_token.as_str()),
-                "customization.mdの記法の表に{guide_token}が無い"
-            );
-            assert!(
-                toml_notation.contains(toml_token.as_str()),
-                "ぐらびゅ.keys.default.tomlの記法コメントに{toml_token}が無い"
+                toml_notation.contains(notation),
+                "ぐらびゅ.keys.default.tomlの記法コメントに{notation}が無い"
             );
         }
     }

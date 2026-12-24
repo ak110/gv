@@ -89,10 +89,7 @@ export default defineConfig({
         text: 'ユーザーガイド',
         items: [
           { text: 'はじめに', link: '/guide/getting-started' },
-          { text: '画像の表示', link: '/guide/viewing' },
-          { text: 'ナビゲーション', link: '/guide/navigation' },
-          { text: 'ファイル操作', link: '/guide/file-operations' },
-          { text: '画像編集', link: '/guide/editing' },
+          { text: '画像の編集と保存', link: '/guide/editing' },
           { text: '対応フォーマット', link: '/guide/formats' },
           { text: 'カスタマイズ', link: '/guide/customization' },
         ],
