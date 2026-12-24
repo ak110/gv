@@ -30,7 +30,6 @@ pub enum AlphaBackground {
 }
 
 struct PrescaledEntry {
-    source_key: usize,
     width: u32,
     height: u32,
     region: Option<VisibleRegion>,
@@ -119,7 +118,7 @@ pub enum DrawOutcome {
 
 struct TargetResources {
     render_target: ID2D1HwndRenderTarget,
-    cached_bitmap: Option<(usize, ID2D1Bitmap)>,
+    cached_bitmap: Option<ID2D1Bitmap>,
     prescaled: Option<PrescaledEntry>,
     checker_brush: Option<ID2D1BitmapBrush>,
 }
@@ -288,6 +287,14 @@ impl D2DRenderer {
         Ok(DrawOutcome::Drawn)
     }
 
+    /// 描画する画像を替えたら呼び、前の画像から作ったビットマップを捨てる (pyfltr: allow-comment)
+    pub fn image_changed(&mut self) {
+        if let Some(target) = &mut self.target {
+            target.cached_bitmap = None;
+            target.prescaled = None;
+        }
+    }
+
     pub fn layout(&self) -> &Layout {
         &self.layout
     }
@@ -432,15 +439,12 @@ impl TargetResources {
     }
 
     unsafe fn get_or_create_bitmap(&mut self, image: &DecodedImage) -> Result<ID2D1Bitmap> {
-        let key = image.data.as_ptr() as usize;
-        if let Some((cached_key, ref bitmap)) = self.cached_bitmap
-            && cached_key == key
-        {
+        if let Some(bitmap) = &self.cached_bitmap {
             return Ok(bitmap.clone());
         }
 
         let bitmap = unsafe { self.create_bitmap_from_image(image)? };
-        self.cached_bitmap = Some((key, bitmap.clone()));
+        self.cached_bitmap = Some(bitmap.clone());
         Ok(bitmap)
     }
 
@@ -450,10 +454,7 @@ impl TargetResources {
         target_width: u32,
         target_height: u32,
     ) -> Result<ID2D1Bitmap> {
-        let key = image.data.as_ptr() as usize;
-
         if let Some(ref entry) = self.prescaled
-            && entry.source_key == key
             && entry.region.is_none()
             && entry.width == target_width
             && entry.height == target_height
@@ -503,7 +504,6 @@ impl TargetResources {
 
         let bitmap = unsafe { self.create_bitmap_from_image(&prescaled)? };
         self.prescaled = Some(PrescaledEntry {
-            source_key: key,
             width: target_width,
             height: target_height,
             region: None,
@@ -517,9 +517,7 @@ impl TargetResources {
         image: &DecodedImage,
         region: &VisibleRegion,
     ) -> Result<ID2D1Bitmap> {
-        let key = image.data.as_ptr() as usize;
         if let Some(ref entry) = self.prescaled
-            && entry.source_key == key
             && entry.region.as_ref() == Some(region)
         {
             return Ok(entry.bitmap.clone());
@@ -532,7 +530,6 @@ impl TargetResources {
         };
         let bitmap = unsafe { self.create_bitmap_from_image(&scaled)? };
         self.prescaled = Some(PrescaledEntry {
-            source_key: key,
             width: region.width,
             height: region.height,
             region: Some(*region),

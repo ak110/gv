@@ -25,6 +25,7 @@ impl AppWindow {
             match event {
                 crate::document::DocumentEvent::ImageReady => {
                     image_changed = true;
+                    self.renderer.image_changed();
                     unsafe {
                         let _ = InvalidateRect(Some(self.hwnd), None, false);
                     }
