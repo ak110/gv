@@ -381,7 +381,6 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "strum",
- "thiserror",
  "toml",
  "unicode-segmentation",
  "unrar",
