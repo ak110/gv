@@ -58,6 +58,18 @@ enum Visibility {
     Hidden,
 }
 
+fn grid_lines(
+    origin: f32,
+    start: f32,
+    end: f32,
+    scale: f32,
+    pixels: u32,
+) -> std::ops::RangeInclusive<u32> {
+    let first = ((start - origin) / scale).ceil() as u32;
+    let last = ((end - origin) / scale).floor() as u32;
+    first..=last.min(pixels)
+}
+
 /// `viewport`は左、上、右、下の順。 (pyfltr: allow-comment)
 fn visibility(
     draw_rect: &DrawRect,
@@ -460,23 +472,27 @@ impl TargetResources {
 
             let size = self.render_target.GetSize();
             let viewport = (params.draw_offset_x, 0.0, size.width, size.height);
-            match visibility(draw_rect, viewport, img.width, img.height) {
+            let visible = match visibility(draw_rect, viewport, img.width, img.height) {
                 Visibility::Full => {
                     let target_w = (draw_rect.width as u32).max(1);
                     let target_h = (draw_rect.height as u32).max(1);
                     let bitmap = self.get_prescaled_bitmap(img, target_w, target_h)?;
                     self.draw_bitmap(&bitmap, draw_rect);
+                    Some(*draw_rect)
                 }
                 Visibility::Partial(region) => {
                     let bitmap = self.get_region_bitmap(img, &region)?;
                     self.draw_bitmap(&bitmap, &region.dest);
+                    Some(region.dest)
                 }
-                Visibility::Hidden => {}
-            }
+                Visibility::Hidden => None,
+            };
 
             let scale = draw_rect.width / img.width as f32;
-            if scale >= 8.0 {
-                self.draw_pixel_grid(draw_rect, img.width, img.height, scale);
+            if scale >= 8.0
+                && let Some(visible) = visible
+            {
+                self.draw_pixel_grid(draw_rect, &visible, img.width, img.height, scale);
             }
 
             if let Some(sel_rect) = params.selection_rect {
@@ -757,6 +773,7 @@ impl TargetResources {
     unsafe fn draw_pixel_grid(
         &self,
         draw_rect: &DrawRect,
+        visible: &DrawRect,
         img_width: u32,
         img_height: u32,
         scale: f32,
@@ -776,24 +793,26 @@ impl TargetResources {
 
             let half = 0.25;
 
-            for x in 0..=img_width {
+            let right = visible.x + visible.width;
+            let bottom = visible.y + visible.height;
+            for x in grid_lines(draw_rect.x, visible.x, right, scale, img_width) {
                 let sx = draw_rect.x + x as f32 * scale;
                 let rect = D2D_RECT_F {
                     left: sx - half,
-                    top: draw_rect.y,
+                    top: visible.y,
                     right: sx + half,
-                    bottom: draw_rect.y + draw_rect.height,
+                    bottom,
                 };
                 self.render_target
                     .FillRectangle(std::ptr::from_ref(&rect), &brush);
             }
 
-            for y in 0..=img_height {
+            for y in grid_lines(draw_rect.y, visible.y, bottom, scale, img_height) {
                 let sy = draw_rect.y + y as f32 * scale;
                 let rect = D2D_RECT_F {
-                    left: draw_rect.x,
+                    left: visible.x,
                     top: sy - half,
-                    right: draw_rect.x + draw_rect.width,
+                    right,
                     bottom: sy + half,
                 };
                 self.render_target
@@ -1090,6 +1109,13 @@ mod tests {
             .as_ref()
             .unwrap();
         assert!(entry.region.is_some());
+    }
+
+    #[test]
+    fn grid_lines_include_visible_edges_only() {
+        assert_eq!(grid_lines(-8000.0, 40.0, 80.0, 8.0, 3000), 1005..=1010);
+        assert_eq!(grid_lines(-8000.0, 40.5, 79.5, 8.0, 3000), 1006..=1009);
+        assert!(grid_lines(0.0, 1.0, 7.0, 8.0, 1).is_empty());
     }
 
     #[test]

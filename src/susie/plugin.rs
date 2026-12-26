@@ -180,7 +180,6 @@ impl SusiePlugin {
             .get_picture
             .context("このプラグインはGetPictureをサポートしない")?;
 
-        let _ansi_filename = to_ansi(filename);
         let mut h_bm_info: isize = 0;
         let mut h_bm: isize = 0;
 

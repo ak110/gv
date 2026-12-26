@@ -514,7 +514,11 @@ impl Document {
         match result {
             ContainerResult::Error { .. } => {}
             ContainerResult::Pdf { path, page_count } => {
-                let pdf_file_size = std::fs::metadata(path).map_or(0, |m| m.len());
+                let metadata = std::fs::metadata(path).ok();
+                let pdf_file_size = metadata.as_ref().map_or(0, std::fs::Metadata::len);
+                let modified = metadata
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
                 for i in 0..*page_count {
                     entries.push(crate::file_info::FileInfo {
                         source: FileSource::PdfPage {
@@ -523,9 +527,7 @@ impl Document {
                         },
                         file_name: format!("Page {:03}", i + 1),
                         file_size: pdf_file_size,
-                        modified: std::fs::metadata(path)
-                            .and_then(|metadata| metadata.modified())
-                            .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                        modified,
                         marked: false,
                         load_failed: false,
                     });
@@ -764,15 +766,15 @@ impl Document {
             result => {
                 let entries = Self::build_container_entries(&result);
 
-                if let ContainerResult::Zip { path, buffer, .. } = result {
-                    self.zip_buffers
-                        .write()
-                        .expect("zip_buffers lock poisoned")
-                        .insert(path, buffer);
-                } else if let ContainerResult::TempExtracted { temp_dir, .. } = result
-                    && !entries.is_empty()
-                {
-                    self.archive_temp_dirs.push(temp_dir);
+                if !entries.is_empty() {
+                    if let ContainerResult::Zip { path, buffer, .. } = result {
+                        self.zip_buffers
+                            .write()
+                            .expect("zip_buffers lock poisoned")
+                            .insert(path, buffer);
+                    } else if let ContainerResult::TempExtracted { temp_dir, .. } = result {
+                        self.archive_temp_dirs.push(temp_dir);
+                    }
                 }
 
                 self.file_list
@@ -1447,6 +1449,20 @@ mod tests {
         for source in &saved.entries {
             assert!(doc.file_list.files().iter().any(|f| f.source == *source));
         }
+    }
+
+    #[test]
+    fn empty_pending_zip_releases_buffer() {
+        let dir = setup_test_dir("empty_pending_zip", 0);
+        let paths = ["pictures.zip", "text.zip"].map(|name| dir.join(name));
+        crate::test_helpers::create_test_zip(&paths[0], &[("a.png", &create_1x1_white_png())]);
+        crate::test_helpers::create_test_zip(&paths[1], &[("b.txt", b"text")]);
+        let (mut doc, _events) = test_document();
+        doc.open_containers(&paths).unwrap();
+        doc.expand_all_pending_sync();
+        let buffers = doc.zip_buffers.read().expect("zip_buffers lock poisoned");
+        assert!(buffers.contains_key(&paths[0]));
+        assert!(!buffers.contains_key(&paths[1]));
     }
 
     #[test]

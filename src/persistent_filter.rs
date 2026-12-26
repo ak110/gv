@@ -32,7 +32,6 @@ pub enum FilterOperation {
 pub struct PersistentFilter {
     enabled: bool,
     operations: Vec<FilterOperation>,
-    generation: u64,
 }
 
 impl PersistentFilter {
@@ -40,7 +39,6 @@ impl PersistentFilter {
         Self {
             enabled: false,
             operations: Vec::new(),
-            generation: 0,
         }
     }
 
@@ -50,7 +48,6 @@ impl PersistentFilter {
 
     pub fn toggle_enabled(&mut self) {
         self.enabled = !self.enabled;
-        self.generation += 1;
     }
 
     #[cfg(test)]
@@ -64,18 +61,12 @@ impl PersistentFilter {
 
     pub fn add_operation(&mut self, op: FilterOperation) {
         self.operations.push(op);
-        self.generation += 1;
     }
 
     pub fn remove_operation_type(&mut self, kind: FilterKind) -> bool {
         let before = self.operations.len();
         self.operations.retain(|op| op.kind() != kind);
-        if self.operations.len() == before {
-            false
-        } else {
-            self.generation += 1;
-            true
-        }
+        self.operations.len() != before
     }
 
     pub fn apply(&self, image: &DecodedImage) -> Option<DecodedImage> {
