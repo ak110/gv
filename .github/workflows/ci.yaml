@@ -51,6 +51,8 @@ jobs:
       # 公開直後のpyfltrを使うため、コマンドラインで配布名のpyfltr2だけを公開待機から外す。
       - shell: bash
         env:
+          # 既定の置き場所のC:はD:より書き込みが遅く、uvxのパッケージ展開が長くなる。
+          UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
           SCOPE: ${{ steps.scope.outputs.scope }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
