@@ -5,10 +5,10 @@ minimumReleaseAge: 1440
 onlyBuiltDependencies:
   - esbuild
 # VitePress 1.6.4 が vite ^5.4.14 を要求するが、vite 5 系は GHSA-4w7w-66w2-5vf9（CVE-2026-39365）の 修正済みバージョンが無く、
-# esbuild も 0.24.2 以下で GHSA-67mh-4wv8-2f99 が残るため、両者を patched 系列に強制 override する。
+# esbuild も 0.24.2 以下で GHSA-67mh-4wv8-2f99 が残るため、両者を修正済みの系列へ強制的に上書きする。
 # VitePress が vite 6 以上を直接要求するようになったら撤去できる。
 # micromark-extension-math 3.1.0 の要求範囲 katex ^0.16.0 では GHSA-238p-pmpm-9mq7 の修正済みバージョン 0.18.2 へ到達しないため、
-# 同パッケージ経由の katex だけを修正済みバージョンへ override する。micromark-extension-math が修正済みバージョンを要求するようになったら撤去できる。
+# 同パッケージ経由の katex だけを修正済みバージョンへ上書きする。micromark-extension-math が修正済みバージョンを要求するようになったら撤去できる。
 overrides:
   vite: ^6.4.2
   esbuild: ^0.25.0

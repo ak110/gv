@@ -38,7 +38,7 @@ repos:
         pass_filenames: false
         files: ^docs/.*\.(md|ts|json)$|^docs/\.vitepress/
       - id: skip-hook-ids
-        name: SKIP指定とhook IDの照合
+        name: SKIP指定とフックIDの照合
         entry: uv run --no-project scripts/check_skip_hook_ids.py
         language: system
         pass_filenames: false

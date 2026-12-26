@@ -4,9 +4,9 @@ min_version = "2026.9.16"
 [tools]
 uv = "latest"
 # Windows CI で `rustup component add` が異なるツールチェーンに当たり cargo-clippy が
-# 見つからない事象が出ていたため、mise の rust プラグイン経由で components を一緒に
-# インストールする (mise が解決した実体ツールチェーン上に確実に component を導入する)。
-# パッチバージョンまで明示するのは mise の partial version 解決ミスでローカルと CI の
+# 見つからない事象が出ていたため、mise の rust プラグイン経由でコンポーネントを一緒に
+# インストールする (mise が解決した実体ツールチェーン上に確実にコンポーネントを導入する)。
+# パッチバージョンまで明示するのは mise が部分指定のバージョンの解決を誤ることでローカルと CI の
 # Rust が不一致になるのを防ぐため。MSRV (Cargo.toml `rust-version`) と整合し、
 # rust-toolchain.toml も同じ系列を指定する。
 # 1.95 系で `collapsible_match` / `while_let_loop` の clippy 動作変更が入ったが、
@@ -15,37 +15,37 @@ rust = { version = "1.95.0", components = "rustfmt,clippy" }
 node = "lts"
 # pnpm の初回導入は mise の npm バックエンドで行う。Node.js 25 以降は Corepack を同梱しない。
 # 実際に使うバージョンは `package.json` の `packageManager` と pnpm-lock.yaml 先頭の記録（boot 文書）で固定し、
-# 導入した pnpm がそのバージョンへ切り替えて integrity を検証する。
-# mise registry 既定 (`aqua:pnpm/pnpm`) は aqua-registry の Windows アセット命名
+# 導入した pnpm がそのバージョンへ切り替えて整合性を検証する。
+# mise のレジストリの既定 (`aqua:pnpm/pnpm`) は aqua-registry の Windows アセット命名
 # (`pnpm-win-x64`) と上流リリース (`pnpm-win32-x64.zip`) の齟齬で pnpm 11.x の
-# Windows runner インストールが失敗したため、npm バックエンドを明示する。
+# Windows ランナーでのインストールが失敗したため、npm バックエンドを明示する。
 "npm:pnpm" = "latest"
 pinact = "latest"
 git-cliff = "latest"
 # actionlint がワークフローの run ステップのシェルスクリプトを確かめるために子プロセスとして起動する。
 shellcheck = "latest"
 typos = "latest"
-# cargo-deny は mise の core registry に存在しない (2026-04-29 時点で
+# cargo-deny は mise の標準レジストリに存在しない (2026-04-29 時点で
 # `mise registry cargo-deny` は "tool not found in registry" を返す) ため、
 # aqua バックエンド経由で EmbarkStudios/cargo-deny を取得する。
 # pyfltr は `cargo-deny-version` 既定値 (`"latest"`) のまま mise.toml に
-# cargo-deny のツール定義を見つけると、tool spec を省略して
+# cargo-deny のツール定義を見つけると、ツールのバージョン指定を省略して
 # `mise exec -- cargo-deny` を組み立てる。
-# core registry へ登録されたら本指定を撤去し既定の mise exec 経由に戻すことができる。
+# 標準レジストリへ登録されたら本指定を撤去し既定の mise exec 経由に戻すことができる。
 "aqua:EmbarkStudios/cargo-deny" = "latest"
 # Gitフックに記録されるprekのパスをuvの取得キャッシュに依存させないため、miseから導入する。
 prek = "latest"
 
-# actionlint の配布物はインストール root へ実行ファイルと並んで `man`・`docs` の
+# actionlint の配布物はインストール先のルートへ実行ファイルと並んで `man`・`docs` の
 # ディレクトリを展開する。mise は `bin` サブディレクトリを持たないツールのインストール
-# root をそのまま PATH へ追加するため、`man` が PATH 上で `/usr/bin/man` より先に
-# 解決され、mise の shim 経由の `man` がディレクトリを exec して失敗する。
+# 先のルートをそのまま PATH へ追加するため、`man` が PATH 上で `/usr/bin/man` より先に
+# 解決され、mise の shim 経由の `man` がディレクトリを実行しようとして失敗する。
 # `symlink_bins` を有効にすると実行ファイルだけが `.mise-bins` へ集められ、
 # PATH にはこのディレクトリが追加される。既に actionlint を導入済みの環境では、
 # 再インストール
 # (`mise install --force actionlint`) またはバージョンの更新まで本設定は反映されない。
-# options を保つため inline table ではなく別テーブルで書く
-# (`mise upgrade --bump` は inline table を単一の文字列へ平坦化して options を失う)。
+# オプションを保つためインラインテーブルではなく別テーブルで書く
+# (`mise upgrade --bump` はインラインテーブルを単一の文字列へ平坦化してオプションを失う)。
 # 本ブロックは `[tools]` の最後のキーより後に置く。より前へ移動すると、後続のキーが
 # `[tools]` ではなく `[tools.actionlint]` のキーとして解釈される。
 [tools.actionlint]
@@ -54,7 +54,7 @@ symlink_bins = true
 
 [tasks.setup]
 description = "開発環境のセットアップ"
-# rustfmt / clippy の component インストールは mise の `[tools].rust` 側に集約している。
+# rustfmt / clippy のコンポーネントのインストールは mise の `[tools].rust` 側に集約している。
 # cargo-deny は `[tools]` の aqua バックエンド指定で `mise install` 時に解決されるため、
 # `cargo install cargo-deny` は重複インストールになるので外している。
 # `mise run setup-linux`が生成する`.mise.local.toml`は`CARGO_BUILD_TARGET`をWindowsターゲットにするため、
@@ -83,8 +83,8 @@ run = [
 
 [tasks.setup-ci]
 description = "CI環境のセットアップ (cargo install をスキップ)"
-# `[tools].rust` 側で components を指定しているが、Windows CI で mise の rust
-# プラグインが components を解決しないことがある (2026-04-29 時点で mise 2026.4.25
+# `[tools].rust` 側でコンポーネントを指定しているが、Windows CI で mise の rust
+# プラグインがコンポーネントを解決しないことがある (2026-04-29 時点で mise 2026.4.25
 # にて再現: ログには "info: downloading 5 components" が出るが、後段で
 # `'cargo-clippy.exe' is not installed for the toolchain` エラーになる)。
 # mise が設定する RUSTUP_TOOLCHAIN を使い rustup から明示的に冪等補強する。

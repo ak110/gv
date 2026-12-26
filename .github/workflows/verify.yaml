@@ -34,7 +34,7 @@ jobs:
           MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           if ($env:MESSAGE -cnotmatch '\Averify: (v[0-9]+\.[0-9]+\.[0-9]+)\s*\z') {
-            throw "確かめるバージョンを読み取れません。commitメッセージを「verify: v1.2.3」の形にしてpushし直してください。"
+            throw "確かめるバージョンを読み取れません。コミットメッセージを「verify: v1.2.3」の形にしてプッシュし直してください。"
           }
           $tag = $Matches[1]
           gh release download $tag --pattern "gv-$tag.zip" --dir run

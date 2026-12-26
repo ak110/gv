@@ -882,7 +882,7 @@ impl StaComGuard {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
         // SAFETY: 予約引数はNone。現在のテストスレッドをSTAとして初期化する。
-        // 成功時だけguardを生成し、!Sendかつ!Syncの所有者が同じスレッドで一度解放する。
+        // 成功時だけガードを生成し、!Sendかつ!Syncの所有者が同じスレッドで一度解放する。
         let status = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if status == S_OK || status == S_FALSE {
             Ok(Self(std::marker::PhantomData))
@@ -895,7 +895,7 @@ impl StaComGuard {
 #[cfg(test)]
 impl Drop for StaComGuard {
     fn drop(&mut self) {
-        // SAFETY: initがS_OK/S_FALSEを返した場合だけ生成されるguardである。
+        // SAFETY: initがS_OK/S_FALSEを返した場合だけ生成されるガードである。
         // RcのPhantomDataにより別スレッドへ移動できず、成功した初期化1回へ解放1回を対応させる。
         unsafe { windows::Win32::System::Com::CoUninitialize() };
     }

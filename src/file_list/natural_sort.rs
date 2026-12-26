@@ -8,7 +8,7 @@ pub(super) fn compare_explorer(a: &str, b: &str) -> Ordering {
     let wa = to_wide(a);
     let wb = to_wide(b);
     // SAFETY: `wa` / `wb` はいずれも末尾 `0` 付きの有効な UTF-16 バッファで、
-    // 関数呼び出し中は所有権を保持しているため、`PCWSTR` の指す先は live である。
+    // 関数呼び出し中は所有権を保持しているため、`PCWSTR` の指す先は生存している。
     // `StrCmpLogicalW` は読み取りのみで副作用を持たない。
     let result = unsafe { StrCmpLogicalW(PCWSTR(wa.as_ptr()), PCWSTR(wb.as_ptr())) };
     result.cmp(&0)

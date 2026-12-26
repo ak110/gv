@@ -14,7 +14,7 @@ def main() -> None:
     parser.add_argument(
         "--base",
         default="",
-        help="比較の基点のcommit。空、全桁0、存在しない、HEADの祖先でない場合はfullとする。",
+        help="比較の基点のコミット。空、全桁0、存在しない、HEADの祖先でない場合はfullとする。",
     )
     args = parser.parse_args()
     print(scope(pathlib.Path.cwd(), args.base))

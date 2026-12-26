@@ -1,7 +1,7 @@
 name: CI
 
 on:
-  # ReleaseがGITHUB_TOKENでpushしたバージョン番号を更新したcommitにはpush CIが起動しない。
+  # ReleaseがGITHUB_TOKENでプッシュした、バージョン番号を更新したコミットには、プッシュによるCIが起動しない。
   # タグからReleaseを再開する前に、同じタグでCIを実行できるようにする。
   workflow_dispatch:
   push:
@@ -12,7 +12,7 @@ on:
   pull_request:
     branches:
       - master
-  # pushが7日途絶えるとRustのビルドキャッシュが失効し、次のpushのCIが約10分に延びるため、定期の全体検証で保つ。
+  # プッシュが7日途絶えるとRustのビルドキャッシュが失効し、次のプッシュのCIが約10分に延びるため、定期の全体検証で保つ。
   schedule:
     - cron: "17 18 * * 0,3"
 
@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # 変更範囲の判定でpush前のcommitとの差分を取る。
+          # 変更範囲の判定でプッシュ前のコミットとの差分を取る。
           fetch-depth: 0
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
       # Rustのソースが読み込まない文書だけの変更では、Rustのビルドと試験を省く。
@@ -45,7 +45,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.scope.outputs.scope == 'full'
       - run: mise run setup-ci
-      - name: advisory DB の CRLF 変換を防止
+      - name: アドバイザリDB の CRLF 変換を防止
         run: git config --global core.autocrlf false
       # pyfltrの推奨ガイドから意図して外れる指定。グローバルuv設定の`exclude-newer`があっても
       # 公開直後のpyfltrを使うため、コマンドラインで配布名のpyfltr2だけを公開待機から外す。

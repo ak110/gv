@@ -10,7 +10,7 @@ _SKIP_PATTERN = re.compile(r"SKIP=([A-Za-z0-9_.,-]+)")
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="文書が案内するSKIP指定とprek設定のhook IDを照合する。"
+        description="文書が案内するSKIP指定とprek設定のフックIDを照合する。"
     )
     parser.add_argument(
         "docs",
@@ -32,10 +32,10 @@ def main() -> None:
     if violations:
         for path, lineno, value in violations:
             print(
-                f"{path}:{lineno}: SKIP指定の{value}は定義済みhook IDに存在しない",
+                f"{path}:{lineno}: SKIP指定の{value}は定義済みフックIDに存在しない",
                 file=sys.stderr,
             )
-        print(f"定義済みhook ID: {', '.join(sorted(hook_ids))}", file=sys.stderr)
+        print(f"定義済みフックID: {', '.join(sorted(hook_ids))}", file=sys.stderr)
         sys.exit(1)
     sys.exit(0)
 
@@ -53,8 +53,8 @@ def _load_hook_ids(config: pathlib.Path) -> set[str]:
     hook_ids = {m.group(1) for line in lines if (m := _HOOK_ID_PATTERN.match(line))}
     if not hook_ids:
         print(
-            f"prek設定からhook IDを取得できない: {config}。"
-            "hooksの各要素を「- id: <hook ID>」の1行で書いてから再実行する",
+            f"prek設定からフックIDを取得できない: {config}。"
+            "hooksの各要素を「- id: <フックID>」の1行で書いてから再実行する",
             file=sys.stderr,
         )
         sys.exit(2)

@@ -98,7 +98,7 @@ RUSTFLAGS='--cfg gv_no_rar' mise exec -- deslop-please --target x86_64-pc-window
 
 ## サプライチェーン攻撃対策
 
-lockfileの尊重、公開待機、ピン留め、脆弱性監査の4点を基本方針とする。
+ロックファイルの尊重、公開待機、ピン留め、脆弱性監査の4点を基本方針とする。
 Rustは`Cargo.lock`、ドキュメント用のpnpm依存は`pnpm-lock.yaml`、miseが導入する開発ツールは`mise.lock`をバージョン管理する。
 依存の更新は`mise run update`で行い、`mise.lock`も同じタスクの`mise lock --bump`で更新する。
 公開待機は公開から一定期間たったバージョンだけを取り込む待機であり、`pnpm-workspace.yaml`の`minimumReleaseAge`、`pyproject.toml`の`exclude-newer`、`.github/dependabot.yaml`の`cooldown`で設定する。
@@ -109,11 +109,11 @@ Rustは`Cargo.lock`、ドキュメント用のpnpm依存は`pnpm-lock.yaml`、mi
 このチェックはマージ条件には加えない。導入後に公表される脆弱性は既存の定期監査で確認する。
 
 `Dependency Audit`ワークフローは、毎週月曜日の02:23 UTC（日本時間では同日11:23）にWindowsで実行する。
-手動実行にも対応し、依存を更新しない期間（lockfileが変わらない期間）に公開された脆弱性を検出する。
+手動実行にも対応し、依存を更新しない期間（ロックファイルが変わらない期間）に公開された脆弱性を検出する。
 Rustは`cargo-deny --locked check advisories`、pnpmは開発依存を含む`pnpm audit`で監査する。
 Rustの監査が失敗してもpnpmの監査を続け、各監査の検出とツールの失敗をActionsの結果に残す。
 
-lockfileを持つデスクトップアプリとしてGitHubのsecurity alertsは有効に保つ。
+ロックファイルを持つデスクトップアプリとしてGitHubのsecurity alertsは有効に保つ。
 Dependabotのsecurity updatesによる自動修正PRは無効にし、version updatesの設定は維持する。
 監査の検出を確認してから手動で依存を更新し、Windowsのテストを通して公開する。
 監査の失敗は脆弱性の検出か、通信・セットアップなどの失敗かをログで確認する。
@@ -129,7 +129,7 @@ GitHub Actionsのワークフローは`pinact`でハッシュピン留めして�
 
 - ローカルプレビュー: `mise run docs`
 - ページを足す時は、frontmatterの`description`にそのページの内容を表す文を書く。`description`が無いページと、他のページと同じ`description`のページがあると、`pnpm run docs:build`が失敗する
-- 自動デプロイ: masterブランチへのpush時に`Docs`ワークフローが自動実行される（`docs/`以下または`package.json`の変更時のみ）
+- 自動デプロイ: masterブランチへのプッシュ時に`Docs`ワークフローが自動実行される（`docs/`以下または`package.json`の変更時のみ）
   - ビルドしたサイトのリンク（トップページのfrontmatterとナビゲーションのリンク、見出しへのリンク、外部URLを含む）の到達先をlycheeで確かめ、全て到達できた場合だけ公開する
   - 外部URLの一時的な障害（429・5xx・タイムアウト）は到達できない扱いにしない
 
@@ -175,7 +175,7 @@ Pythonの必要バージョンと依存はdotfilesの`pyproject.toml`と`uv.lock
 `--frozen`を付け、導入のためにロックファイルを更新しない。
 
 既定ブランチで、未コミット変更がないことを確認してから、更新種別を1つ選ぶ。
-未pushのcommitがあれば`releaser`がpushし、CI完了を待ってからリリースする。
+未プッシュのコミットがあれば`releaser`がプッシュし、CI完了を待ってからリリースする。
 majorはユーザーが明示的に指定した場合だけ実行する。
 
 ```cmd
@@ -185,34 +185,34 @@ uv run --project "..\dotfiles" --frozen --no-dev releaser major
 ```
 
 dotfilesのコマンドが既にPATH上にあれば、同じ処理を`releaser patch`などで実行できる。
-`releaser`はCI完了を待ち、リリースworkflowを起動・監視してローカルを同期する。
-`scripts/release.py`はworkflow内部の補助処理であり、開発者は`releaser`から起動する。
+`releaser`はCI完了を待ち、リリースワークフローを起動・監視してローカルを同期する。
+`scripts/release.py`はワークフロー内部の補助処理であり、開発者は`releaser`から起動する。
 
 ### 既存タグのZIPを補完する
 
 タグの作成後にReleaseへZIPを載せる処理が失敗した場合は、同じバージョンのZIPを補完する。
 再実行では元のrefとコミットを使う。
-元のRelease workflowを再実行する前に、その実行のworkflowが必須入力`expected_sha`と起動時のコミットSHAの一致を確認することを確かめる。
+元のReleaseワークフローを再実行する前に、その実行のワークフローが必須入力`expected_sha`と起動時のコミットSHAの一致を確認することを確かめる。
 さらに、実行ログで補完対象と同じタグが選ばれていることを確認する。
 タグから起動した実行なら、そのタグが指すコミットと元の実行のコミットが一致することを確かめる。
 `master`から新規リリースを起動した実行なら、タグが指すコミットの親が元の実行のコミットと一致することを確かめる。
 コミットが一致しない場合や、元の実行と同じ起動コミットでCIが成功したことを確認できない場合は再実行しない。
 
-タグを指定してRelease workflowを起動する場合は、次の順に確認する。
+タグを指定してReleaseワークフローを起動する場合は、次の順に確認する。
 例の`v1.2.3`を元のリリース対象と同じ正規のバージョンタグに置き換える。
 
 1. タグが指すコミットの完全なSHAを取得する。
-   タグを指定すると、そのタグに含まれるworkflowが使われる。
+   タグを指定すると、そのタグに含まれるワークフローが使われる。
 
    ```cmd
    git rev-parse --verify "refs/tags/v1.2.3^{commit}"
    git show refs/tags/v1.2.3:.github/workflows/release.yaml
    ```
 
-   タグ側のworkflowで`expected_sha`が必須入力であり、起動時のコミットSHAと異なる場合に処理が止まることを確認する。
+   タグ側のワークフローで`expected_sha`が必須入力であり、起動時のコミットSHAと異なる場合に処理が止まることを確認する。
 
 2. [Actions](https://github.com/ak110/gv/actions)で同じタグの`ci.yaml`が成功し、その実行のコミットSHAが手順1のSHAと一致することを確認する。
-   自動リリースが作成したタグのコミットではpushによるCIが起動しないため、そのタグのCIの実行がなければ手動で起動する。
+   自動リリースが作成したタグのコミットではプッシュによるCIが起動しないため、そのタグのCIの実行がなければ手動で起動する。
 
    ```cmd
    gh workflow run ci.yaml --ref v1.2.3

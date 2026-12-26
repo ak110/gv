@@ -56,8 +56,8 @@ def _load(path: pathlib.Path) -> dict[str, typing.Any]:
 def _describe_commit(report: dict[str, typing.Any]) -> str:
     env = report.get("environment", {})
     commit = str(env.get("commit", "unknown"))[:10]
-    dirty = " + 未commitの変更" if env.get("dirty") else ""
-    return f"commit {commit}{dirty}"
+    dirty = " + 未コミットの変更" if env.get("dirty") else ""
+    return f"コミット {commit}{dirty}"
 
 
 def _condition_differences(

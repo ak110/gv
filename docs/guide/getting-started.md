@@ -18,14 +18,14 @@ GitHub CLIを `gh auth login` または `GH_TOKEN` で認証し、`<バージョ
 gh attestation verify gv-v<バージョン>.zip --repo ak110/gv --signer-workflow ak110/gv/.github/workflows/release.yaml
 ```
 
-次に、リリースタグのcommitとその第1親（バージョン番号更新前のcommit）のSHAを取得する。出力はこの順に並ぶ。
+次に、リリースタグのコミットとその第1親（バージョン番号更新前のコミット）のSHAを取得する。出力はこの順に並ぶ。
 
 ```text
 gh api repos/ak110/gv/commits/tags/v<バージョン> --jq ".sha, .parents[0].sha"
 ```
 
 最初の検証コマンドの末尾に `--source-digest <SHA>` を追加し、タグのSHAに置き換えて実行する。
-一致しない場合は第1親のSHAで試す。どちらかで検証が成功すれば、ZIPの署名元とソースcommitの両方を確認できたことになる。
+一致しない場合は第1親のSHAで試す。どちらかで検証が成功すれば、ZIPの署名元とソースのコミットの両方を確認できたことになる。
 どちらでも成功しない場合は、バージョン番号・ZIP・認証を確認し、検証が成功するまで展開しない。
 [証明の一覧](https://github.com/ak110/gv/attestations)でも確認できる。
 

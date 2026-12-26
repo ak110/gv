@@ -12,9 +12,9 @@ rules:
     ja-no-mixed-period: false
     # 技術文書における自然な助詞連結 (「〜かどうかを検討するか」など) が頻出するため無効化する
     no-doubled-joshi: false
-    # 全角丸括弧の閉じが改行をまたぐ書き方をfalse positiveとして誤検出するため無効化する
+    # 全角丸括弧の閉じが改行をまたぐ書き方を誤検出するため無効化する
     no-unmatched-pair: false
-    # 入れ子括弧の閉じ`））`連続をfalse positiveとして誤検出するため無効化する
+    # 入れ子括弧の閉じ`））`連続を誤検出するため無効化する
     ja-no-successive-word: false
     # 引用文や詳細な技術説明で既定値超過が避けられないため緩和する。文長の抑制自体は冗長表現の抑止に寄与するため上限は残す
     sentence-length:
@@ -34,7 +34,7 @@ rules:
     # 句点へ自動変換して破壊するため無効化する（lintは通過し検出できないため）
     "1.2.1.句点(。)と読点(、)": false
     "4.1.3.ピリオド(.)、カンマ(,)": false
-    # 改行折り返し時に全角括弧の前後スペースをfalse positiveとして誤検出するため無効化する
+    # 改行折り返し時に全角括弧の前後スペースを誤検出するため無効化する
     "3.3.かっこ類と隣接する文字の間のスペースの有無": false
     # コロン終端のラベル記法を多用するため無効化する
     "4.2.7.コロン(：)": false
@@ -48,9 +48,7 @@ rules:
     "4.3.1.丸かっこ（）": false
   ja-no-abusage: true
   preset-ai-words-ja:
-    # 言い換えの適否は文脈ごとに書き手が判断するため、検査を止めない警告として扱う
-    no-ai-words:
-      severity: warning
-    # プリセットの説明と異なりpresetの有効化だけで動作し、severityを明示しないとerrorのまま残る
-    no-short-topic-comma:
-      severity: warning
+    # 警告では指摘が増えて戻るため、エラーで止める。語だけを置き換えず、誰が何をするかを書く
+    no-ai-words: true
+    # 主題の後の自然な読点まで指摘するため無効化する。プリセットの説明と異なり、falseを明示しないとエラーで動作する
+    no-short-topic-comma: false

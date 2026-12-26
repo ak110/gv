@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""検証済みの依存と起動元commitを保持してリリースを準備・公開する。"""
+"""検証済みの依存と起動元コミットを保持してリリースを準備・公開する。"""
 
 import argparse
 import json
@@ -84,8 +84,8 @@ def prepare(source_commit: str, bump: str) -> dict[str, str]:
             _run("git", "show", f"{release_commit}:Cargo.lock")
         ):
             raise ValueError(
-                f"既存タグ{tag}の依存が検証済みcommitと異なる。"
-                f"タグのcommitのCI成功を確認してから起動し直すか、"
+                f"既存タグ{tag}の依存が検証済みコミットと異なる。"
+                f"タグのコミットのCI成功を確認してから起動し直すか、"
                 f"誤ったタグなら`git push --delete origin {tag}`で削除してからリリースを再実行してください"
             )
         _run("git", "checkout", "--detach", release_commit)
@@ -113,7 +113,7 @@ def _check_release_parent(source: str, release_commit: str, tag: str) -> None:
 
 def _update_version(source: str, next_version: str) -> None:
     if _run("git", "rev-parse", "HEAD") != source:
-        raise ValueError("起動元commitをチェックアウトしてから実行してください")
+        raise ValueError("起動元コミットをチェックアウトしてから実行してください")
     manifest = pathlib.Path("Cargo.toml")
     old_lock = pathlib.Path("Cargo.lock").read_text(encoding="utf-8")
     content, count = re.subn(
@@ -123,7 +123,7 @@ def _update_version(source: str, next_version: str) -> None:
     )
     if count != 1:
         raise ValueError(
-            "Cargo.tomlのpackageバージョン番号を一意に取得できない。manifestを確認してください"
+            "Cargo.tomlのパッケージのバージョン番号を一意に取得できない。マニフェストを確認してください"
         )
     manifest.write_text(content, encoding="utf-8")
     _run("cargo", "update", "--workspace")
@@ -131,7 +131,7 @@ def _update_version(source: str, next_version: str) -> None:
     if _dependencies(old_lock) != _dependencies(new_lock):
         raise ValueError(
             "依存が検証済みロックから変わった。"
-            "ローカルで`cargo update --workspace`を実行して更新したCargo.lockをcommitし、"
+            "ローカルで`cargo update --workspace`を実行して更新したCargo.lockをコミットし、"
             "CI成功を確認してからリリースを再実行してください"
         )
 
@@ -297,7 +297,7 @@ def main() -> int:
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(
             f"リリース処理に失敗しました: {error}。"
-            "原因（直後の出力を含む）を解消してから、リリースworkflowを再実行してください",
+            "原因（直後の出力を含む）を解消してから、リリースワークフローを再実行してください",
             file=sys.stderr,
         )
         if isinstance(error, subprocess.CalledProcessError):

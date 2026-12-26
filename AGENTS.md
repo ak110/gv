@@ -53,10 +53,10 @@ agent-basicsの導入は[初回セットアップ](docs/development/development.
 ウィンドウの開閉でユーザーの作業を妨げないよう、対話中の端末ではWindowsテスト全体を通常の検証に必要な回数だけ実行する。
 非表示でも実際のWin32ウィンドウとDirect2D資源を作成・破棄するテストがある（`src/app/test_support.rs`の`TestApp`、`src/test_helpers.rs`の`HiddenWindow`を使う`src/render/d2d_renderer.rs`のテストなど）。
 Win32、Direct2D、Shell UIなど対話デスクトップの資源を使うテストを追加した場合も同じ条件を適用する。
-再現率の測定などの反復実行は一部のテストでも、pushの認可を得た範囲で一時ブランチをpushしてWindows CIで行う。
+再現率の測定などの反復実行は一部のテストでも、プッシュの認可を得た範囲で一時ブランチをプッシュしてWindows CIで行う。
 Linuxの`mise run test`はテストのコンパイルまでなので、この回数制限の対象外とする。
 
 ## リリース
 
 未コミット変更や公開先の取り違えを防ぐため、リリースの認可があるときは[リリース手順](docs/development/development.md#リリース手順)で導入元と初回の起動方法を確かめ、`releaser patch`（minor・majorも同様）を使う。
-releaserは未コミット変更と既定ブランチを確認し、pushとCI完了待機を経てリリースする。
+releaserは未コミット変更と既定ブランチを確認し、プッシュとCI完了待機を経てリリースする。

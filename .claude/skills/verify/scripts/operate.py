@@ -28,7 +28,7 @@ import PIL.ImageGrab  # type: ignore[import-not-found]
 if sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true":
     sys.exit(
         "この操作は表示スケール・解像度・クリップボードを書き換えるため、GitHub ActionsのWindowsだけで動く。"
-        ".claude/skills/verify/SKILL.mdの手順で一時ブランチをpushして実行する。"
+        ".claude/skills/verify/SKILL.mdの手順で一時ブランチをプッシュして実行する。"
     )
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -807,9 +807,11 @@ def main() -> None:
         timeout=30,
     ).stdout.partition("\n")[0]
     same_version = shown_version.startswith(f"ぐらびゅ {args.tag} ")
-    recorder.add("起動した版が指定と一致", same_version, shown=shown_version)
+    recorder.add("起動したバージョンが指定と一致", same_version, shown=shown_version)
     if not same_version:
-        sys.exit("指定と違う版のため、操作せずに終える。配布ZIPの中身を確かめる。")
+        sys.exit(
+            "指定と違うバージョンのため、操作せずに終える。配布ZIPの中身を確かめる。"
+        )
     extracted = sorted(path.name for path in app.iterdir())
     recorder.add(
         "設定・キー設定・ブックマークのない状態から始まる",
