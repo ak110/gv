@@ -58,6 +58,10 @@ enum Visibility {
     Hidden,
 }
 
+const GRID_LINE_HALF_WIDTH: f32 = 0.25;
+
+/// 線の幅が`start`から`end`の範囲に掛かる線の番号を返す。 (pyfltr: allow-comment)
+/// 線の中心だけで判定すると、座標の丸め誤差で画像の端の線が範囲の外と判定される。 (pyfltr: allow-comment)
 fn grid_lines(
     origin: f32,
     start: f32,
@@ -65,8 +69,8 @@ fn grid_lines(
     scale: f32,
     pixels: u32,
 ) -> std::ops::RangeInclusive<u32> {
-    let first = ((start - origin) / scale).ceil() as u32;
-    let last = ((end - origin) / scale).floor() as u32;
+    let first = ((start - GRID_LINE_HALF_WIDTH - origin) / scale).ceil() as u32;
+    let last = ((end + GRID_LINE_HALF_WIDTH - origin) / scale).floor() as u32;
     first..=last.min(pixels)
 }
 
@@ -791,7 +795,7 @@ impl TargetResources {
                 return;
             };
 
-            let half = 0.25;
+            let half = GRID_LINE_HALF_WIDTH;
 
             let right = visible.x + visible.width;
             let bottom = visible.y + visible.height;
@@ -1116,6 +1120,41 @@ mod tests {
         assert_eq!(grid_lines(-8000.0, 40.0, 80.0, 8.0, 3000), 1005..=1010);
         assert_eq!(grid_lines(-8000.0, 40.5, 79.5, 8.0, 3000), 1006..=1009);
         assert!(grid_lines(0.0, 1.0, 7.0, 8.0, 1).is_empty());
+    }
+
+    #[test]
+    fn grid_lines_include_all_edges_of_fully_visible_image() {
+        use super::super::layout::DisplayMode;
+
+        let assert_all_lines = |mode, pixels: u32, window: f32| {
+            let draw_rect =
+                Layout::from_config(mode, 64.0).calculate(pixels, pixels, window, window);
+            let visible = match visibility(&draw_rect, (0.0, 0.0, window, window), pixels, pixels) {
+                Visibility::Full => draw_rect,
+                Visibility::Partial(region) => region.dest,
+                Visibility::Hidden => panic!("visible image expected"),
+            };
+            let scale = draw_rect.width / pixels as f32;
+            assert_eq!(
+                grid_lines(
+                    draw_rect.y,
+                    visible.y,
+                    visible.y + visible.height,
+                    scale,
+                    pixels
+                ),
+                0..=pixels,
+                "mode={mode:?} pixels={pixels} window={window}"
+            );
+        };
+
+        for window in [768.0, 900.0, 1000.0, 1017.0, 1040.0, 1080.0] {
+            for pixels in (1..200).filter(|&pixels| window / pixels as f32 >= 8.0) {
+                assert_all_lines(DisplayMode::AutoFit, pixels, window);
+            }
+        }
+        let zoomed = (0..9).fold(1.0, |scale: f32, _| scale * 1.4);
+        assert_all_lines(DisplayMode::Fixed(zoomed), 16, 1040.0);
     }
 
     #[test]
