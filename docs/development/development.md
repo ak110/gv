@@ -48,7 +48,7 @@ cargo-xwinでクロスビルドする環境を次のコマンドで構築する�
 mise install && mise run setup-linux
 ```
 
-`mise run setup-linux`は`sudo apt-get`でclang・lld・llvmを導入し、Rustのターゲットとcargo-xwinを導入する。
+`mise run setup-linux`はclang・lld・llvmが揃っていなければ`sudo apt-get`で導入し、Rustのターゲットとcargo-xwinを導入する。
 続けてcargo-xwinが取得するMicrosoftのCRT・Windows SDK（利用はMicrosoftのライセンスへの同意を前提とする）の環境を
 Git管理外の`.mise.local.toml`へ保存し、`mise run setup`の手順も実行する。再実行しても同じ設定になる。
 

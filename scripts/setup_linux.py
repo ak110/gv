@@ -14,23 +14,13 @@ _OUTPUT = _ROOT / ".mise.local.toml"
 _RUNNER = _ROOT / "scripts" / "cargo_runner_linux.sh"
 _EXPORT_PATTERN = re.compile(r"^export ([A-Za-z_][A-Za-z0-9_]*)=(.*);$")
 
-# `cargo xwin env`の出力のうち保存しない変数。
-# - RUSTFLAGS: 空値の出力であり、ユーザーが設定した値を上書きしてしまう
-# - テスト実行器: wineの代わりに、テストを実行しない`scripts/cargo_runner_linux.sh`を設定する
-# - WINEDEBUG: wineを使わないため不要
-# - CMAKE_GENERATOR・CMAKE_SYSTEM_NAME: ターゲットを限定しないため、ホスト向けのビルドにも作用する（gvの依存はcmakeを使わない）
-_EXCLUDED = {
-    "RUSTFLAGS",
-    f"CARGO_TARGET_{_TARGET_ENV}_RUNNER",
-    "WINEDEBUG",
-    "CMAKE_GENERATOR",
-    "CMAKE_SYSTEM_NAME",
-}
+_PACKAGES = ["clang", "lld", "llvm"]
 
 
 def main() -> None:
     env = _clean_env()
-    _run(["sudo", "apt-get", "install", "-y", "clang", "lld", "llvm"], env)
+    if not _packages_installed(env):
+        _run(["sudo", "apt-get", "install", "-y", *_PACKAGES], env)
     _run(["rustup", "target", "add", _TARGET], env)
     _run(["cargo", "install", "--locked", "cargo-xwin"], env)
     env_output = _run(["cargo", "xwin", "env", "--target", _TARGET], env, capture=True)
@@ -67,6 +57,18 @@ def _clean_env() -> dict[str, str]:
     return env
 
 
+def _packages_installed(env: dict[str, str]) -> bool:
+    result = subprocess.run(
+        ["dpkg-query", "-W", "-f=${db:Status-Status}\n", *_PACKAGES],
+        env=env,
+        check=False,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.stdout.split() == ["installed"] * len(_PACKAGES)
+
+
 def _run(command: list[str], env: dict[str, str], capture: bool = False) -> str:
     print("+ " + " ".join(command), flush=True)
     result = subprocess.run(
@@ -100,7 +102,8 @@ def parse_xwin_env(
         (value,) = shlex.split(raw_value)
         if name == "PATH":
             paths = [p for p in value.split(os.pathsep) if p and p not in current_path]
-        elif name not in _EXCLUDED:
+        elif _TARGET_ENV in name.upper():
+            # 名前にターゲットを含まない変数（`TARGET_CC`・`LIB`など）は、ホスト向けのビルドにも作用するため保存しない。 (pyfltr: allow-comment)
             variables[name] = value
     if not variables:
         print(

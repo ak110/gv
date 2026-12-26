@@ -13,11 +13,6 @@
     "検証済みの依存と起動元commitを保持してリリースを準備・公開する。": 1
   },
   "scripts/setup_linux.py": {
-    "- CMAKE_GENERATOR・CMAKE_SYSTEM_NAME: ターゲットを限定しないため、ホスト向けのビルドにも作用する（gvの依存はcmakeを使わない）": 1,
-    "- RUSTFLAGS: 空値の出力であり、ユーザーが設定した値を上書きしてしまう": 1,
-    "- WINEDEBUG: wineを使わないため不要": 1,
-    "- テスト実行器: wineの代わりに、テストを実行しない`scripts/cargo_runner_linux.sh`を設定する": 1,
-    "`cargo xwin env`の出力のうち保存しない変数。": 1,
     "前回生成した`.mise.local.toml`の値を除いた環境を返す。 再実行ではmiseが前回の`.mise.local.toml`を環境へ読み込んでいる。 そのままでは`CARGO_BUILD_TARGET`によりホスト向けの`cargo install`までWindowsターゲットになり、 `cargo xwin env`も既存の`LIB`・`PATH`へ同じ値を重ねて出力するため、前回の値を外して初回と同じ環境にする。": 1
   },
   "src/app/mod.rs": {

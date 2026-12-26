@@ -42,4 +42,4 @@ repos:
         entry: uv run --no-project scripts/check_skip_hook_ids.py
         language: system
         pass_filenames: false
-        files: ^(AGENTS\.md|\.pre-commit-config\.yaml)$
+        files: \.md$|^\.pre-commit-config\.yaml$
