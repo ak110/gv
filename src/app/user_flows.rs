@@ -162,7 +162,29 @@ fn dropped_and_selected_files_open_with_the_same_range_as_launch() {
     assert_eq!(listed(&app), ["2.png", "3.png"]);
     assert_eq!(app.shown_color(), COLORS[1]);
 
+    app.drag_select((10, 10), (90, 90));
+    let selection = app.borrow().selection.current_rect().unwrap();
+    let missing = dir.join("missing.zip");
+    let bookmarks = TempDir::new("missing_bookmark");
+    let bookmark = bookmarks.join("missing.gvbm");
+    std::fs::write(
+        &bookmark,
+        format!("# gv3 bookmark v1\narchive\t{}\t1.png\n", missing.display()),
+    )
+    .unwrap();
+    for (action, path) in [
+        (Action::OpenFile, missing.clone()),
+        (Action::OpenFolder, dir.join("missing")),
+        (Action::BookmarkLoad, bookmark),
+    ] {
+        with_selected_path(path, || act(&app, action));
+        assert_eq!(app.borrow().selection.current_rect(), Some(selection));
+    }
+    app.send(WM_DROPFILES, dropped_files(&[missing]), 0);
+    assert_eq!(app.borrow().selection.current_rect(), Some(selection));
+
     with_selected_path(images[2].clone(), || act(&app, Action::OpenFile));
+    assert!(app.borrow().selection.current_rect().is_none());
     assert_eq!(listed(&app), ["1.png", "2.png", "3.png"]);
     assert_eq!(app.shown_color(), COLORS[2]);
 

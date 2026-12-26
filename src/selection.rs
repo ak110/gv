@@ -73,6 +73,7 @@ pub enum SelectionState {
         rect: PixelRect,
     },
     Resizing {
+        start_rect: PixelRect,
         rect: PixelRect,
         handle: HandleKind,
         start_px: i32,
@@ -156,6 +157,7 @@ impl Selection {
                     hit_test_handle(sx, sy, rect, draw_rect, img_width, img_height, ui_scale)
                 {
                     self.state = SelectionState::Resizing {
+                        start_rect: *rect,
                         rect: *rect,
                         handle,
                         start_px: px,
@@ -211,6 +213,7 @@ impl Selection {
                 *current_py = py;
             }
             SelectionState::Resizing {
+                start_rect,
                 rect,
                 handle,
                 start_px,
@@ -218,9 +221,7 @@ impl Selection {
             } => {
                 let dx = px - *start_px;
                 let dy = py - *start_py;
-                *rect = apply_resize(*rect, *handle, dx, dy);
-                *start_px = px;
-                *start_py = py;
+                *rect = apply_resize(*start_rect, *handle, dx, dy);
             }
             SelectionState::Moving {
                 rect,
@@ -604,18 +605,38 @@ mod tests {
     }
 
     #[test]
-    fn apply_resize_top_left_clamps_both_axes() {
-        let rect = PixelRect {
-            x: 10,
-            y: 10,
-            width: 5,
-            height: 5,
+    fn resizing_past_opposite_edge_tracks_the_original_handle() {
+        let draw = DrawRect {
+            x: 0.0,
+            y: 0.0,
+            width: 128.0,
+            height: 128.0,
         };
-        let resized = apply_resize(rect, HandleKind::TopLeft, 100, 100);
-        assert_eq!(resized.right(), rect.right());
-        assert_eq!(resized.bottom(), rect.bottom());
-        assert_eq!(resized.width, 1);
-        assert_eq!(resized.height, 1);
+        for (x, y) in [(16, 16), (16, 32), (16, 48), (32, 16), (48, 16)] {
+            for end in [72, 40] {
+                let mut selection = Selection::new();
+                selection.on_mouse_down(16.0, 16.0, &draw, 128, 128, 1.0);
+                selection.on_mouse_move(48.0, 48.0, &draw, 128, 128);
+                selection.on_mouse_up(128, 128);
+                selection.on_mouse_down(x as f32, y as f32, &draw, 128, 128, 1.0);
+                for position in [80, 72, end] {
+                    let drag = |start| {
+                        if start == 16 {
+                            position as f32
+                        } else {
+                            start as f32
+                        }
+                    };
+                    selection.on_mouse_move(drag(x), drag(y), &draw, 128, 128);
+                }
+                selection.on_mouse_up(128, 128);
+                let rect = selection.current_rect().unwrap();
+                assert_eq!((rect.right(), rect.bottom()), (48, 48));
+                let size = if end == 72 { 1 } else { 8 };
+                assert_eq!(rect.width, if x == 16 { size } else { 32 });
+                assert_eq!(rect.height, if y == 16 { size } else { 32 });
+            }
+        }
     }
 
     #[test]

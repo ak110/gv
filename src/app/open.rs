@@ -29,15 +29,12 @@ impl AppWindow {
                 ) else {
                     return;
                 };
-                app.selection.deselect();
-                match app.document.open(&path) {
-                    Ok(()) => app.file_operation_directory.reset(),
-                    Err(e) => app.show_error_title(
-                        "ファイルを開けませんでした",
-                        next_action::OPEN_RETRY,
-                        Some(&format!("{e:#}")),
-                    ),
-                }
+                let result = app.document.open(&path);
+                app.finish_open(
+                    result,
+                    "ファイルを開けませんでした",
+                    next_action::OPEN_RETRY,
+                );
                 app.process_document_events();
             },
         );
@@ -64,15 +61,12 @@ impl AppWindow {
                 ) else {
                     return;
                 };
-                app.selection.deselect();
-                match app.document.open_folder(&path) {
-                    Ok(()) => app.file_operation_directory.reset(),
-                    Err(e) => app.show_error_title(
-                        "フォルダを開けませんでした",
-                        next_action::OPEN_RETRY,
-                        Some(&format!("{e:#}")),
-                    ),
-                }
+                let result = app.document.open_folder(&path);
+                app.finish_open(
+                    result,
+                    "フォルダを開けませんでした",
+                    next_action::OPEN_RETRY,
+                );
                 app.process_document_events();
             },
         );
@@ -168,7 +162,6 @@ impl AppWindow {
     }
 
     fn open_dropped(&mut self, paths: &[std::path::PathBuf]) {
-        self.selection.deselect();
         let result = if paths.len() > 1 {
             self.document.open_multiple(paths)
         } else if paths[0].is_dir() {
@@ -177,18 +170,29 @@ impl AppWindow {
             self.document.open(&paths[0])
         };
 
-        match result {
-            Ok(()) => self.file_operation_directory.reset(),
-            Err(e) => {
-                self.show_error_title(
-                    "ドロップされたファイルを開けませんでした",
-                    next_action::OPEN_RETRY,
-                    Some(&format!("{e:#}")),
-                );
-            }
-        }
-
+        self.finish_open(
+            result,
+            "ドロップされたファイルを開けませんでした",
+            next_action::OPEN_RETRY,
+        );
         self.process_document_events();
+    }
+
+    pub(super) fn finish_open(
+        &mut self,
+        result: anyhow::Result<()>,
+        summary: &str,
+        next_action: &str,
+    ) -> bool {
+        if result.is_ok() || self.document.current_image().is_none() {
+            self.selection.deselect();
+        }
+        if let Err(e) = result {
+            self.show_error_title(summary, next_action, Some(&format!("{e:#}")));
+            return false;
+        }
+        self.file_operation_directory.reset();
+        true
     }
 
     pub(super) fn action_exit(&mut self) {

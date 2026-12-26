@@ -26,25 +26,22 @@ impl AppWindow {
                 else {
                     return;
                 };
-                app.selection.deselect();
-                let result = app.document.load_bookmark_data(data).map(Some);
-                if app
-                    .take_success("ブックマークの読み込み", next_action::BOOKMARK_LOAD, result)
-                    .is_some()
-                {
-                    app.file_operation_directory.reset();
-                    if let (Some(key), Some(file_name)) = (
-                        app.document
-                            .file_list()
-                            .files()
-                            .first()
-                            .and_then(|f| f.source.bookmark_container_key()),
-                        path.file_name()
-                            .and_then(|n| n.to_str())
-                            .map(str::to_string),
-                    ) {
-                        app.last_bookmark = Some((key, file_name));
-                    }
+                let result = app.document.load_bookmark_data(data);
+                if app.finish_open(
+                    result,
+                    "ブックマークの読み込みに失敗しました",
+                    next_action::BOOKMARK_LOAD,
+                ) && let (Some(key), Some(file_name)) = (
+                    app.document
+                        .file_list()
+                        .files()
+                        .first()
+                        .and_then(|f| f.source.bookmark_container_key()),
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string),
+                ) {
+                    app.last_bookmark = Some((key, file_name));
                 }
                 app.process_document_events();
             },
