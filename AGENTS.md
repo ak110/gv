@@ -17,7 +17,8 @@ gvは多形式対応と高速な画像切り替えを重視する、Rust製の�
 | 画面・通知を書く・直す                       | `agent-basics:ui-ux-standards`                                                                                              |
 | 設計を決める・変える                         | `agent-basics:design-standards`                                                                                             |
 | 文書・コメント・画面やログの文言を書く・直す | `agent-basics:writing-standards`                                                                                            |
-| レビューする、指摘の採否を決める             | `agent-basics:review-standards`                                                                                             |
+| レビューする                                 | `agent-basics:review-standards`                                                                                             |
+| 受けた指摘の採否と直し方を決める             | `agent-basics:reviewee-standards`                                                                                           |
 
 agent-basicsの導入は[初回セットアップ](docs/development/development.md#初回セットアップ)を参照する。
 
