@@ -8,11 +8,20 @@ gvは多形式対応と高速な画像切り替えを重視する、Rust製の�
 ユーザーが決めた目的・要件・選好と操作の認可を守り、その範囲で技術的な手段は担当が選ぶ。
 実装から読み取りにくい設計判断と不変条件は[アーキテクチャ](docs/development/architecture.md)で確かめる。
 
-- コード・設計・テスト・文書の作成と修正の前に`agent-basics:writing-standards`を起動する
-- レビューと指摘の採否判断の前に`agent-basics:review-standards`を起動する
+次の表から、作業に当たる基準を先に開く。
 
-どちらも読込表が示す資料（Rustでは`references/rust.md`など）を読み、次の固有規約も適用する。
+| 作業                                         | 開く基準                                                                                                                    |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| コード・スクリプト・CI設定を書く・直す       | `agent-basics:coding-standards`「実装の共通基準」（Rustなど言語別の資料は、同スキル「適用する基準の選び方」の表に当たる時） |
+| テストを書く・直す、検証方法を選ぶ           | `agent-basics:testing-standards`                                                                                            |
+| 画面・通知を書く・直す                       | `agent-basics:ui-ux-standards`                                                                                              |
+| 設計を決める・変える                         | `agent-basics:design-standards`                                                                                             |
+| 文書・コメント・画面やログの文言を書く・直す | `agent-basics:writing-standards`                                                                                            |
+| レビューする、指摘の採否を決める             | `agent-basics:review-standards`                                                                                             |
+
 agent-basicsの導入は[初回セットアップ](docs/development/development.md#初回セットアップ)を参照する。
+
+次の固有規約も適用する。
 
 - `src/**/*.rs`の編集時は自動ロードされる[コーディング規約](.claude/rules/coding-standards.md)でロックpoison、TOMLの定義元、自然順比較、エラー処理を確かめる
 - `unsafe`ブロックを追加・変更した直後は必ず対象ファイルの絶対パスをサブエージェント`unsafe-reviewer`に渡してレビューを依頼する
