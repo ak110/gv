@@ -105,7 +105,9 @@ impl AppWindow {
     }
 
     pub(super) fn open_in_explorer_select(&mut self, path: &Path) {
-        let arg = format!("/select,{}", path.display());
+        let mut arg = std::ffi::OsString::from("/select,\"");
+        arg.push(path);
+        arg.push("\"");
         if let Err(e) = std::process::Command::new("explorer.exe")
             .raw_arg(&arg)
             .spawn()

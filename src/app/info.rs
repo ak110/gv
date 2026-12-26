@@ -15,14 +15,9 @@ impl AppWindow {
     }
 
     pub(super) fn show_image_info(&mut self) {
-        let Some(info_lines) = self.build_image_info() else {
+        let Some(text) = self.build_image_info() else {
             return;
         };
-        let text = info_lines.join(
-            "
-
-",
-        );
         let font = self.monospace_font.hfont();
         let hwnd = self.hwnd;
         self.defer_modal(
@@ -37,7 +32,7 @@ impl AppWindow {
         );
     }
 
-    pub(super) fn build_image_info(&mut self) -> Option<Vec<String>> {
+    fn build_image_info(&mut self) -> Option<String> {
         let source = self.document.current_source()?;
         let file_info = self.document.file_list().current()?;
 
@@ -73,7 +68,7 @@ impl AppWindow {
                 self.show_error_title(summary, next_action, Some(&format!("{e:#}")));
             }
         }
-        Some(info_lines)
+        Some(info_lines.join("\n"))
     }
 
     pub(super) fn show_help(&mut self) {
@@ -87,5 +82,38 @@ impl AppWindow {
                 app.take_success("ヘルプの表示", next_action::HELP, result.map(Some));
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::test_support::TestApp;
+    use crate::test_helpers::{
+        ExifEntry, ExifIfd, ExifValue, TempDir, encode_with_exif, exif_with_entries,
+    };
+
+    #[test]
+    fn image_info_separates_only_exif() {
+        let dir = TempDir::new("image_info");
+        let path = dir.join("photo.png");
+        let png = encode_with_exif(
+            &image::RgbaImage::new(2, 3),
+            image::ImageFormat::Png,
+            Some(exif_with_entries(&[ExifEntry::new(
+                ExifIfd::Primary,
+                0x0110,
+                ExifValue::Ascii("TestCam"),
+            )])),
+        );
+        std::fs::write(&path, png).unwrap();
+        let app = TestApp::new();
+        app.open_image_file(&path);
+        let text = app.with_app(AppWindow::build_image_info).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert!(lines[..4].iter().all(|line| !line.is_empty()));
+        assert_eq!(&lines[4..6], &["", "--- EXIF ---"]);
+        assert_eq!(&lines[6..], &["カメラ: TestCam"]);
+        app.destroy();
     }
 }
