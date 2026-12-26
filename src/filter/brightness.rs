@@ -33,7 +33,7 @@ pub fn brightness_contrast(
     contrast: i32,
 ) -> DecodedImage {
     let factor = if contrast > 0 {
-        128.0 / (128.0 - contrast as f32)
+        128.0 / (128.0 - contrast as f32).max(1.0)
     } else {
         (128.0 + contrast as f32) / 128.0
     };
@@ -53,6 +53,24 @@ pub fn brightness_contrast(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn max_contrast_preserves_midpoint() {
+        let img = DecodedImage {
+            width: 256,
+            height: 1,
+            data: (0..=255).flat_map(|v| [v, v, v, 255]).collect(),
+        };
+        let result = brightness_contrast(&img, None, 0, 128);
+        for (i, pixel) in result.data.chunks_exact(4).enumerate() {
+            let expected = match i {
+                0..128 => 0,
+                128 => 128,
+                _ => 255,
+            };
+            assert_eq!(pixel, [expected, expected, expected, 255]);
+        }
+    }
 
     #[test]
     fn levels_full_range() {

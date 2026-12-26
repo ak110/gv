@@ -76,7 +76,7 @@ fn box_blur(image: &DecodedImage, region: Option<&PixelRect>, radius: i32) -> De
 }
 
 pub fn mosaic(image: &DecodedImage, region: Option<&PixelRect>, block_size: u32) -> DecodedImage {
-    let block = block_size.max(1) as i32;
+    let block = block_size.max(1);
     let w_u = image.width as usize;
     let mut data = image.data.clone();
 
@@ -84,21 +84,21 @@ pub fn mosaic(image: &DecodedImage, region: Option<&PixelRect>, block_size: u32)
 
     let mut by = y0;
     while by < y1 {
+        let by_end = by.saturating_add_unsigned(block).min(y1);
         let mut bx = x0;
         while bx < x1 {
-            let bx_end = (bx + block).min(x1);
-            let by_end = (by + block).min(y1);
-            let count = ((bx_end - bx) * (by_end - by)) as u32;
+            let bx_end = bx.saturating_add_unsigned(block).min(x1);
+            let count = (bx_end - bx) as u64 * (by_end - by) as u64;
 
-            let mut r_sum = 0u32;
-            let mut g_sum = 0u32;
-            let mut b_sum = 0u32;
+            let mut r_sum = 0u64;
+            let mut g_sum = 0u64;
+            let mut b_sum = 0u64;
             for py in by..by_end {
                 for px in bx..bx_end {
                     let offset = (py as usize * w_u + px as usize) * 4;
-                    r_sum += image.data[offset] as u32;
-                    g_sum += image.data[offset + 1] as u32;
-                    b_sum += image.data[offset + 2] as u32;
+                    r_sum += image.data[offset] as u64;
+                    g_sum += image.data[offset + 1] as u64;
+                    b_sum += image.data[offset + 2] as u64;
                 }
             }
             let avg_r = (r_sum / count) as u8;
@@ -114,9 +114,9 @@ pub fn mosaic(image: &DecodedImage, region: Option<&PixelRect>, block_size: u32)
                 }
             }
 
-            bx += block;
+            bx = bx_end;
         }
-        by += block;
+        by = by_end;
     }
 
     DecodedImage {
@@ -329,13 +329,20 @@ mod tests {
     #[test]
     fn mosaic_large_block_averages_all() {
         let img = checker_image(4, 4, 0, 200);
-        let result = mosaic(&img, None, 100);
-        let expected = 100u8;
-        for pixel in result.data.chunks_exact(4) {
-            assert_eq!(pixel[0], expected);
-            assert_eq!(pixel[1], expected);
-            assert_eq!(pixel[2], expected);
+        for block in [100, i32::MAX as u32, u32::MAX] {
+            let result = mosaic(&img, None, block);
+            assert_eq!(result.data, uniform_image(4, 4, 100).data);
         }
+    }
+
+    #[test]
+    fn mosaic_channel_sum_exceeds_u32() {
+        let img = DecodedImage {
+            width: 4112,
+            height: 4113,
+            data: vec![255; 4112 * 4113 * 4],
+        };
+        assert_eq!(mosaic(&img, None, 4113).data, img.data);
     }
 
     #[test]
