@@ -1,4 +1,6 @@
 import argparse
+import json
+import os
 import pathlib
 import re
 import subprocess
@@ -9,7 +11,7 @@ _DOCS_PATTERN = re.compile(r"^(docs/.+|(.+/)?[^/]+\.md)$")
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="CIで検査する範囲を判定し、文書だけの変更ならdocs、それ以外はfullを標準出力へ書く。"
+        description="基点のCIが成功し、文書だけの検査で済む時はdocs、それ以外はfullを標準出力へ書く。"
     )
     parser.add_argument(
         "--base",
@@ -48,7 +50,41 @@ def scope(repository: pathlib.Path, base: str) -> str:
         for name in tracked.stdout.split("\0")
         if name
     ]
-    return classify(changed, rust_sources)
+    if classify(changed, rust_sources) != "docs":
+        return "full"
+    if not base_ci_passed(repository, base):
+        print(
+            f"基点{base!r}のCIの成功を確認できないため全体を検査する", file=sys.stderr
+        )
+        return "full"
+    return "docs"
+
+
+def base_ci_passed(repository: pathlib.Path, base: str) -> bool:
+    branch = os.environ.get("BASE_BRANCH")
+    if not branch:
+        return False
+    try:
+        runs = subprocess.check_output(
+            [
+                "gh",
+                "run",
+                "list",
+                "--workflow=ci.yaml",
+                "--event=push",
+                f"--branch={branch}",
+                f"--commit={base}",
+                "--limit=1",
+                "--json=status,conclusion",
+            ],
+            cwd=repository,
+            encoding="utf-8",
+            timeout=60,
+        )
+        return json.loads(runs) == [{"status": "completed", "conclusion": "success"}]
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        print(f"CIの照会に失敗した: {error}", file=sys.stderr)
+        return False
 
 
 def classify(changed: list[str], rust_sources: list[str]) -> str:

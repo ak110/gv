@@ -1,4 +1,6 @@
 import pathlib
+import subprocess
+import unittest.mock
 
 import pytest
 
@@ -23,6 +25,16 @@ def _commit(repository: pathlib.Path, files: dict[str, str]) -> str:
     return _git(repository, "rev-parse", "HEAD")
 
 
+@pytest.fixture(name="gh_runs", autouse=True)
+def _gh_runs(monkeypatch: pytest.MonkeyPatch) -> unittest.mock.Mock:
+    monkeypatch.setenv("BASE_BRANCH", "main")
+    runs = unittest.mock.Mock(
+        return_value='[{"status":"completed","conclusion":"success"}]'
+    )
+    monkeypatch.setattr(subprocess, "check_output", runs)
+    return runs
+
+
 @pytest.fixture(name="repository")
 def _repository(tmp_path: pathlib.Path) -> pathlib.Path:
     _git(tmp_path, "init", "-q", "-b", "main")
@@ -36,6 +48,31 @@ def _repository(tmp_path: pathlib.Path) -> pathlib.Path:
         },
     )
     return tmp_path
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        '[{"status":"completed","conclusion":"failure"}]',
+        '[{"status":"completed","conclusion":"cancelled"}]',
+        '[{"status":"in_progress","conclusion":""}]',
+        "[]",
+    ],
+)
+def test_docs_after_unverified_rust_change_require_full_ci(
+    repository: pathlib.Path, gh_runs: unittest.mock.Mock, result: str
+) -> None:
+    base = _commit(repository, {"src/main.rs": "#[test] fn broken() { panic!() }\n"})
+    _commit(repository, {"README.md": "# gv 変更\n"})
+    gh_runs.return_value = result
+    assert ci_scope.scope(repository, base) == "full"
+    assert {
+        "--workflow=ci.yaml",
+        "--event=push",
+        "--branch=main",
+        f"--commit={base}",
+        "--limit=1",
+    }.issubset(gh_runs.call_args.args[0])
 
 
 @pytest.mark.parametrize(
