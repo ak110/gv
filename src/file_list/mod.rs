@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn populate_filters_by_extension() {
         let dir = crate::test_helpers::TempDir::new("fl_populate");
-        create_test_files(&dir, &["a.jpg", "b.png", "c.txt", "d.bmp", "readme.md"]);
+        create_test_files(&dir, &["a.jpg", "b.png", "c.txt", "d.bmp", "e.md"]);
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();

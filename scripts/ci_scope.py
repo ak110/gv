@@ -52,13 +52,12 @@ def scope(repository: pathlib.Path, base: str) -> str:
 
 
 def classify(changed: list[str], rust_sources: list[str]) -> str:
-    if not changed:
+    if not changed or not all(_DOCS_PATTERN.match(name) for name in changed):
         return "full"
-    for name in changed:
-        if not _DOCS_PATTERN.match(name):
-            return "full"
-        basename = name.rsplit("/", 1)[-1]
-        if any(basename in source for source in rust_sources):
+    basenames = {name.rsplit("/", 1)[-1].casefold() for name in changed}
+    for source in rust_sources:
+        folded = source.casefold()
+        if any(basename in folded for basename in basenames):
             return "full"
     return "docs"
 

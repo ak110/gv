@@ -61,6 +61,18 @@ def test_scope_selects_docs_only_for_unreferenced_documents(
     assert ci_scope.scope(repository, base) == expected
 
 
+@pytest.mark.parametrize("reference", ["README.md", "readme.MD"])
+def test_scope_checks_readme_referenced_on_windows(
+    repository: pathlib.Path, reference: str
+) -> None:
+    base = _commit(
+        repository,
+        {"src/main.rs": f'const TEXT: &str = include_str!("../{reference}");\n'},
+    )
+    _commit(repository, {"README.md": "# gv 変更\n"})
+    assert ci_scope.scope(repository, base) == "full"
+
+
 def test_scope_falls_back_to_full_without_usable_base(repository: pathlib.Path) -> None:
     head = _git(repository, "rev-parse", "HEAD")
     _commit(repository, {"docs/guide/viewer.md": "# 表示の変更\n"})
