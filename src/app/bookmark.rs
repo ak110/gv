@@ -4,8 +4,6 @@ use crate::bookmark::BOOKMARK_EXTENSION;
 
 impl AppWindow {
     pub(super) fn action_bookmark_load(&mut self) {
-        self.before_image_change();
-        self.selection.deselect();
         let hwnd = self.hwnd;
         let prompt = self.discard_all_prompt(discard::OPEN);
         self.defer_modal(
@@ -28,6 +26,7 @@ impl AppWindow {
                 else {
                     return;
                 };
+                app.selection.deselect();
                 let result = app.document.load_bookmark_data(data).map(Some);
                 if app
                     .take_success("ブックマークの読み込み", next_action::BOOKMARK_LOAD, result)

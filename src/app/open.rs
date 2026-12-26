@@ -8,8 +8,6 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsIconic, SW_RESTOR
 
 impl AppWindow {
     pub(super) fn action_open_file(&mut self) {
-        self.before_image_change();
-        self.selection.deselect();
         let initial_dir = self
             .document
             .current_source()
@@ -31,6 +29,7 @@ impl AppWindow {
                 ) else {
                     return;
                 };
+                app.selection.deselect();
                 match app.document.open(&path) {
                     Ok(()) => app.file_operation_directory.reset(),
                     Err(e) => app.show_error_title(
@@ -45,8 +44,6 @@ impl AppWindow {
     }
 
     pub(super) fn action_open_folder(&mut self) {
-        self.before_image_change();
-        self.selection.deselect();
         let initial_dir = self
             .document
             .current_source()
@@ -67,6 +64,7 @@ impl AppWindow {
                 ) else {
                     return;
                 };
+                app.selection.deselect();
                 match app.document.open_folder(&path) {
                     Ok(()) => app.file_operation_directory.reset(),
                     Err(e) => app.show_error_title(

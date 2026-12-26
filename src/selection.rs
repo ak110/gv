@@ -368,61 +368,21 @@ pub fn handle_positions(rect: &PixelRect) -> [(HandleKind, i32, i32); 8] {
 }
 
 fn apply_resize(rect: PixelRect, handle: HandleKind, dx: i32, dy: i32) -> PixelRect {
-    let mut x = rect.x;
-    let mut y = rect.y;
-    let mut w = rect.width;
-    let mut h = rect.height;
-
-    match handle {
-        HandleKind::TopLeft => {
-            x += dx;
-            y += dy;
-            w -= dx;
-            h -= dy;
-        }
-        HandleKind::Top => {
-            y += dy;
-            h -= dy;
-        }
-        HandleKind::TopRight => {
-            w += dx;
-            y += dy;
-            h -= dy;
-        }
-        HandleKind::Left => {
-            x += dx;
-            w -= dx;
-        }
-        HandleKind::Right => {
-            w += dx;
-        }
-        HandleKind::BottomLeft => {
-            x += dx;
-            w -= dx;
-            h += dy;
-        }
-        HandleKind::Bottom => {
-            h += dy;
-        }
-        HandleKind::BottomRight => {
-            w += dx;
-            h += dy;
-        }
+    use HandleKind::{Bottom, BottomLeft, BottomRight, Left, Right, Top, TopLeft, TopRight};
+    let mut resized = rect;
+    if matches!(handle, TopLeft | Left | BottomLeft) {
+        resized.x += dx.min(rect.width - 1);
+        resized.width = rect.right() - resized.x;
+    } else if matches!(handle, TopRight | Right | BottomRight) {
+        resized.width = (rect.width + dx).max(1);
     }
-
-    if w < 1 {
-        w = 1;
+    if matches!(handle, TopLeft | Top | TopRight) {
+        resized.y += dy.min(rect.height - 1);
+        resized.height = rect.bottom() - resized.y;
+    } else if matches!(handle, BottomLeft | Bottom | BottomRight) {
+        resized.height = (rect.height + dy).max(1);
     }
-    if h < 1 {
-        h = 1;
-    }
-
-    PixelRect {
-        x,
-        y,
-        width: w,
-        height: h,
-    }
+    resized
 }
 
 #[cfg(test)]
@@ -652,6 +612,8 @@ mod tests {
             height: 5,
         };
         let resized = apply_resize(rect, HandleKind::TopLeft, 100, 100);
+        assert_eq!(resized.right(), rect.right());
+        assert_eq!(resized.bottom(), rect.bottom());
         assert_eq!(resized.width, 1);
         assert_eq!(resized.height, 1);
     }

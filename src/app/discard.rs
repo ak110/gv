@@ -279,6 +279,28 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_open_preserves_confirmed_selection() {
+        let dir = TempDir::new("cancel_open_selection");
+        let app = open_images(&dir, 1);
+        edit(&app);
+        app.with_app(AppWindow::on_paint);
+        app.drag_select((0, 0), (3, 3));
+        let selected = app.borrow().selection.current_rect().unwrap();
+        for (action, path) in [
+            (Action::OpenFile, dir.join("0.png")),
+            (Action::OpenFolder, dir.to_path_buf()),
+            (Action::BookmarkLoad, dir.join("images.gvbm")),
+        ] {
+            with_selected_path(path, || {
+                with_test_driver(cancel_test_dialog, || act(&app, action));
+            });
+            assert_eq!(app.borrow().selection.current_rect(), Some(selected));
+            assert!(shows_edit(&app));
+        }
+        app.destroy();
+    }
+
+    #[test]
     fn cancelled_prompt_leaves_no_selection_drag() {
         let dir = TempDir::new("edit_drag");
         let app = open_images(&dir, 1);
