@@ -789,6 +789,7 @@ impl Document {
 
     pub fn expand_all_pending_sync(&mut self) {
         self.expansion.cancel_and_advance();
+        let intent = self.pending_navigation_intent.take();
 
         while self.file_list.has_pending() {
             let pending = self
@@ -813,16 +814,18 @@ impl Document {
                 .insert(container_path.clone(), ContainerState::InFlight);
             let result =
                 process_single_container(&container_path, &self.archive_manager, Self::is_pdf);
-            let _ = self.apply_container_result(
-                idx,
-                &container_path,
-                result,
-                NavigationDirection::Forward,
-            );
+            let direction = match &intent {
+                Some((path, direction)) if *path == container_path => *direction,
+                _ => NavigationDirection::Forward,
+            };
+            let _ = self.apply_container_result(idx, &container_path, result, direction);
         }
 
         self.file_list.clear_failed();
-        if let Some(center) = self.file_list.current_index() {
+        if intent.is_some() {
+            self.prefetch_coord.invalidate();
+            self.load_current();
+        } else if let Some(center) = self.file_list.current_index() {
             self.prefetch_coord.invalidate_and_reschedule(
                 center,
                 self.file_list.files(),
@@ -1421,6 +1424,38 @@ mod tests {
     use std::io::Write;
 
     use crate::test_helpers::test_document;
+
+    #[test]
+    fn bookmark_snapshot_loads_pending_selection_and_preserves_displayed_edit() {
+        use crate::test_helpers::{create_test_zip, png_bytes, solid_image};
+
+        let dir = setup_test_dir("bookmark_pending", 0);
+        let paths = ["a.zip", "b.zip"].map(|name| dir.join(name));
+        let white = create_1x1_white_png();
+        let black = [0, 0, 0, 255];
+        create_test_zip(&paths[0], &[("a.png", &white)]);
+        create_test_zip(
+            &paths[1],
+            &[("1.png", &white), ("2.png", &png_bytes(black))],
+        );
+        let (mut doc, _events) = test_document();
+        let (dispatch, _worker) = crossbeam_channel::unbounded();
+        doc.expansion_dispatch = Some(dispatch);
+
+        doc.open_containers(&paths).unwrap();
+        doc.navigate_last();
+        assert!(doc.current_image().is_none());
+        let snapshot = doc.bookmark_snapshot();
+        assert_eq!(doc.current_image().unwrap().data, black);
+        assert_eq!(snapshot.index, Some(2));
+
+        doc.open_containers(&paths).unwrap();
+        doc.apply_edit(solid_image(2, 1, black));
+        let snapshot = doc.bookmark_snapshot();
+        assert!(snapshot.expanded_pending);
+        assert_eq!(doc.current_image().unwrap().width, 2);
+        assert!(doc.has_unsaved_edit());
+    }
 
     #[test]
     fn background_expansion_operations_discard_old_results_and_resolve_navigation() {
