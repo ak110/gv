@@ -526,7 +526,7 @@ mod tests {
             &work.join("update.bat"),
             &work.join("update.exe"),
             Path::new(r"C:\app\gv.exe"),
-            &[work.join("README.md")],
+            &[work.join("extra.md")],
             42,
         )
         .unwrap();
@@ -534,8 +534,8 @@ mod tests {
         assert!(!text.replace("\r\n", "").contains('\n'));
         assert!(text.contains(&format!(
             "copy /y \"{}\" \"{}\"\r\nif errorlevel 1 goto extra_copy_failed\r\n",
-            work.join("README.md").display(),
-            Path::new(r"C:\app").join("README.md").display()
+            work.join("extra.md").display(),
+            Path::new(r"C:\app").join("extra.md").display()
         )));
         assert!(text.contains(":extra_copy_failed\r\n"));
         assert!(text.ends_with(&format!(
@@ -667,12 +667,12 @@ mod tests {
         std::fs::write(&update, b"NEW_EXE").unwrap();
 
         let extra1 = temp_dir.join("ぐらびゅ.default.toml");
-        let extra2 = temp_dir.join("README.md");
+        let extra2 = temp_dir.join("extra.md");
         std::fs::write(&extra1, b"NEW_TOML").unwrap();
-        std::fs::write(&extra2, b"NEW_README").unwrap();
+        std::fs::write(&extra2, b"NEW_EXTRA").unwrap();
 
         std::fs::write(install_dir.join("ぐらびゅ.default.toml"), b"OLD_TOML").unwrap();
-        std::fs::write(install_dir.join("README.md"), b"OLD_README").unwrap();
+        std::fs::write(install_dir.join("extra.md"), b"OLD_EXTRA").unwrap();
 
         let batch_path = temp_dir.join("update.bat");
         generate_update_batch(
@@ -718,9 +718,9 @@ mod tests {
             "ぐらびゅ.default.toml が更新されるべき\nstdout: {stdout}\nstderr: {stderr}"
         );
         assert_eq!(
-            std::fs::read(install_dir.join("README.md")).unwrap(),
-            b"NEW_README",
-            "README.md が更新されるべき\nstdout: {stdout}\nstderr: {stderr}"
+            std::fs::read(install_dir.join("extra.md")).unwrap(),
+            b"NEW_EXTRA",
+            "extra.md が更新されるべき\nstdout: {stdout}\nstderr: {stderr}"
         );
     }
 
