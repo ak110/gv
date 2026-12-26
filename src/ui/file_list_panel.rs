@@ -1,6 +1,7 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetDC, HGDIOBJ, InvalidateRect, ReleaseDC, SelectObject};
 use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -11,7 +12,7 @@ pub const FILE_LIST_CONTROL_ID: u16 = 0x100;
 
 const DEFAULT_WIDTH: i32 = 250;
 
-const COLUMN_WIDTH: i32 = DEFAULT_WIDTH - 24;
+const DEFAULT_COLUMN_WIDTH: i32 = DEFAULT_WIDTH - 24;
 
 /// ListViewが列の左右に空ける余白。文字がこれを除いた幅を超えると、末尾が省略される。 (pyfltr: allow-comment)
 const COLUMN_PADDING: i32 = 6;
@@ -24,6 +25,7 @@ pub struct FileListPanel {
     requested_visible: bool,
     visible: bool,
     width: i32,
+    column_width: i32,
 }
 
 impl FileListPanel {
@@ -76,7 +78,7 @@ impl FileListPanel {
         let mut col = LVCOLUMNW {
             mask: LVCOLUMNW_MASK(LVCF_WIDTH.0 | LVCF_FMT.0),
             fmt: LVCOLUMNW_FORMAT(LVCFMT_LEFT.0),
-            cx: COLUMN_WIDTH,
+            cx: DEFAULT_COLUMN_WIDTH,
             ..Default::default()
         };
         unsafe {
@@ -102,6 +104,7 @@ impl FileListPanel {
             requested_visible: false,
             visible: false,
             width: DEFAULT_WIDTH,
+            column_width: DEFAULT_COLUMN_WIDTH,
         }
     }
 
@@ -121,6 +124,14 @@ impl FileListPanel {
         }
     }
 
+    pub fn fit_to_parent(&mut self, parent_width: u32) {
+        self.width = (parent_width / 2).min(DEFAULT_WIDTH as u32) as i32;
+        let dpi = unsafe { GetDpiForWindow(self.listview) };
+        let scrollbar = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) };
+        let border = unsafe { GetSystemMetricsForDpi(SM_CXBORDER, dpi) };
+        self.column_width = (self.width - scrollbar - 2 * border).clamp(1, DEFAULT_COLUMN_WIDTH);
+    }
+
     pub fn panel_width(&self) -> i32 {
         if self.visible { self.width } else { 0 }
     }
@@ -129,6 +140,12 @@ impl FileListPanel {
         if self.visible {
             unsafe {
                 let _ = MoveWindow(self.listview, 0, 0, self.width, parent_height, true);
+                SendMessageW(
+                    self.listview,
+                    LVM_SETCOLUMNWIDTH,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(self.column_width as isize)),
+                );
             }
         }
     }
@@ -177,7 +194,7 @@ impl FileListPanel {
             let dc = GetDC(Some(self.listview));
             let font = SendMessageW(self.listview, WM_GETFONT, None, None);
             let previous = SelectObject(dc, HGDIOBJ(font.0 as *mut _));
-            let limit = COLUMN_WIDTH - COLUMN_PADDING - text_width(dc, &marks);
+            let limit = self.column_width - COLUMN_PADDING - text_width(dc, &marks);
             let name = shorten_middle(dc, &info.file_name, &neighbors, limit);
             SelectObject(dc, previous);
             ReleaseDC(Some(self.listview), dc);

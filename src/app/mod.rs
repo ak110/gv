@@ -702,7 +702,7 @@ impl AppWindow {
 
     pub(super) fn on_size(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 {
-            let panel_width = self.file_list_panel.panel_width() as u32;
+            self.file_list_panel.fit_to_parent(width);
             let panel = self.file_list_panel.clone();
             self.defer_ui(move || panel.resize(height as i32));
 
@@ -710,7 +710,8 @@ impl AppWindow {
                 self.show_render_error("描画領域のリサイズに失敗しました", Some(&format!("{e:#}")));
             }
 
-            self.renderer.set_draw_offset(panel_width as f32);
+            self.renderer
+                .set_draw_offset(self.file_list_panel.panel_width() as f32);
 
             self.invalidate();
         }

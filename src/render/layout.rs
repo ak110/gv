@@ -90,6 +90,7 @@ impl Layout {
 
         let margin = if self.margin_enabled {
             self.margin_amount
+                .min(window_width.min(window_height) / 4.0)
         } else {
             0.0
         };
@@ -261,6 +262,18 @@ mod tests {
         assert!(rect.height <= 472.0 + 0.01);
         assert!((rect.x - 64.0).abs() < 0.01);
         assert!((rect.y - 64.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn margin_leaves_half_of_a_narrow_viewport_for_the_image() {
+        for mode in [DisplayMode::AutoFit, DisplayMode::AutoShrink] {
+            let mut layout = Layout::from_config(mode, 64.0);
+            layout.toggle_margin();
+            let rect = layout.calculate(120, 160, 120.0, 317.0);
+            assert_eq!((rect.x, rect.width, rect.height), (30.0, 60.0, 80.0));
+            let rect = layout.calculate(160, 120, 317.0, 120.0);
+            assert_eq!((rect.y, rect.width, rect.height), (30.0, 80.0, 60.0));
+        }
     }
 
     #[test]

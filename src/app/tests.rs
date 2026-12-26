@@ -297,7 +297,7 @@ fn fullscreen_hides_panel_and_restores_image_origin() {
     app.with_app(|state| state.execute_action(Action::DisplayAutoFit));
     app.with_app(|state| state.execute_action(Action::ToggleFileList));
     let panel_width = app.borrow().file_list_panel.panel_width();
-    assert!(panel_width > 0);
+    assert_eq!(panel_width, 250);
     app.with_app(super::AppWindow::on_paint);
     assert!((app.borrow().renderer.last_draw_rect().unwrap().x - panel_width as f32).abs() < 0.01);
 
@@ -323,14 +323,46 @@ fn fullscreen_hides_panel_and_restores_image_origin() {
     app.with_app(super::AppWindow::on_paint);
     assert!(app.borrow().renderer.last_draw_rect().unwrap().x.abs() < 0.01);
 
+    let resize = |width| unsafe {
+        SetWindowPos(
+            app.hwnd(),
+            None,
+            0,
+            0,
+            width,
+            480,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .unwrap();
+    };
+    let check_image = || {
+        app.with_app(AppWindow::on_paint);
+        let state = app.borrow();
+        let mut panel = windows::Win32::Foundation::RECT::default();
+        unsafe { GetWindowRect(state.file_list_panel.listview_hwnd(), &raw mut panel).unwrap() };
+        let width = window::get_client_size(app.hwnd()).0 as f32;
+        let image = state.renderer.last_draw_rect().unwrap();
+        assert!(panel.right > panel.left);
+        assert!((image.x - (panel.right - panel.left) as f32).abs() < 0.01);
+        assert!(image.width >= width / 2.0);
+        assert!((image.x + image.width - width).abs() < 0.01);
+    };
+    resize(240);
+    app.with_app(|state| state.execute_action(Action::ToggleFileList));
+    check_image();
+    resize(1024);
+    assert_eq!(app.borrow().file_list_panel.panel_width(), panel_width);
+    resize(240);
+    check_image();
+    app.with_app(|state| state.execute_action(Action::ToggleFileList));
+
     app.with_app(|state| state.execute_action(Action::ToggleFullscreen));
     app.with_app(|state| state.execute_action(Action::ToggleFileList));
     assert!(app.borrow().file_list_panel.requested_visible());
     assert!(!app.borrow().file_list_panel.is_visible());
     app.with_app(|state| state.execute_action(Action::ToggleFullscreen));
     assert!(app.borrow().file_list_panel.is_visible());
-    app.with_app(super::AppWindow::on_paint);
-    assert!((app.borrow().renderer.last_draw_rect().unwrap().x - panel_width as f32).abs() < 0.01);
+    check_image();
     app.destroy();
 }
 

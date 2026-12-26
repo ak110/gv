@@ -90,7 +90,7 @@ fn shorten_by_offsets(
         .map(|&at| digits_around(&chars, at))
         .collect();
     let points: Vec<(usize, usize)> = differences.iter().map(|&at| (at, at + 1)).collect();
-    let (head, tail) = [numbers, points, Vec::new()]
+    let (head, tail) = [numbers.as_slice(), points.as_slice(), &[]]
         .iter()
         .find_map(|shown| {
             cuts.iter()
@@ -99,6 +99,15 @@ fn shorten_by_offsets(
         })
         .copied()
         .unwrap_or((0, end));
+    if numbers.iter().any(|&(from, to)| from < tail && head < to)
+        && let Some(start) =
+            (1..extension).find(|&i| starts[extension] - starts[i] + ellipsis <= limit)
+        && differences
+            .iter()
+            .all(|&at| (start..extension).contains(&at))
+    {
+        return format!("…{}", chars[start..extension].concat());
+    }
     format!("{}…{}", chars[..head].concat(), chars[tail..].concat())
 }
 
@@ -221,6 +230,18 @@ mod tests {
             ("短い.png", vec![], 8, "短い.png"),
             (long, vec![], 40, long),
             (long, vec![], 22, "20260812 北…G_0013.png"),
+            (
+                long,
+                vec!["20260812 北海道旅行 富良野 IMG_0012.png"],
+                6,
+                "…_0013",
+            ),
+            (
+                long,
+                vec!["20260812 北海道旅行 富良野 IMG_0012.png"],
+                4,
+                "…013",
+            ),
             (
                 long,
                 vec!["20260812 北海道旅行 富良野 IMG_0012.png"],
