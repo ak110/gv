@@ -359,19 +359,17 @@ impl Document {
                                 self.file_list.push(info);
                             }
                         }
-                        FileSource::ArchiveEntry { archive, .. }
-                            if !toplevel_containers.contains(&archive)
-                                && !folder_containers.contains(&archive) =>
-                        {
-                            toplevel_containers.push(archive);
+                        FileSource::ArchiveEntry { archive: path, .. }
+                        | FileSource::PdfPage { pdf_path: path, .. }
+                        | FileSource::PendingContainer {
+                            container_path: path,
+                        } => {
+                            if !toplevel_containers.contains(&path)
+                                && !folder_containers.contains(&path)
+                            {
+                                toplevel_containers.push(path);
+                            }
                         }
-                        FileSource::PendingContainer { container_path }
-                            if !toplevel_containers.contains(&container_path)
-                                && !folder_containers.contains(&container_path) =>
-                        {
-                            toplevel_containers.push(container_path);
-                        }
-                        _ => {}
                     }
                 }
             }
@@ -1205,38 +1203,39 @@ impl Document {
     }
 
     pub fn load_bookmark_data(&mut self, data: crate::bookmark::BookmarkData) -> Result<()> {
-        let has_containers = data.entries.iter().any(|s| {
-            matches!(
-                s,
-                FileSource::PdfPage { .. }
-                    | FileSource::ArchiveEntry { .. }
-                    | FileSource::PendingContainer { .. }
-            )
-        });
+        let mut files = Vec::new();
+        let mut container_paths = Vec::new();
+        let mut has_containers = false;
+        for source in &data.entries {
+            let path = match source {
+                FileSource::File(path) => {
+                    if let Ok(info) = crate::file_info::FileInfo::from_path(path) {
+                        files.push(info);
+                    }
+                    continue;
+                }
+                FileSource::PdfPage { pdf_path, .. } => pdf_path,
+                FileSource::ArchiveEntry { archive, .. } => archive,
+                FileSource::PendingContainer { container_path } => container_path,
+            };
+            has_containers = true;
+            if !container_paths.contains(path) && path.exists() {
+                container_paths.push(path.clone());
+            }
+        }
+
+        if has_containers && container_paths.is_empty() && files.is_empty() {
+            anyhow::bail!("ブックマーク内のコンテナが見つからない");
+        }
+
+        self.reset_document_state();
+        for info in files {
+            self.file_list.push(info);
+        }
 
         if has_containers {
-            let mut container_paths: Vec<PathBuf> = Vec::new();
-            for source in &data.entries {
-                let path = match source {
-                    FileSource::PdfPage { pdf_path, .. } => Some(pdf_path),
-                    FileSource::ArchiveEntry { archive, .. } => Some(archive),
-                    FileSource::PendingContainer { container_path } => Some(container_path),
-                    FileSource::File(_) => None,
-                };
-                if let Some(p) = path
-                    && p.exists()
-                    && !container_paths.contains(p)
-                {
-                    container_paths.push(p.clone());
-                }
-            }
-
-            if container_paths.is_empty() {
-                anyhow::bail!("ブックマーク内のコンテナが見つからない");
-            }
-
-            self.open_containers(&container_paths)?;
-
+            let errors = self.process_and_integrate_containers(&container_paths);
+            self.finish_open(errors, "画像ファイルが存在しない", "読み込みに失敗")?;
             self.expand_all_pending_sync();
 
             if let Some(target_source) = data.entries.get(data.index) {
@@ -1250,17 +1249,6 @@ impl Document {
                 self.load_current();
             }
         } else {
-            self.reset_document_state();
-
-            for source in &data.entries {
-                if let FileSource::File(path) = source
-                    && path.exists()
-                    && let Ok(info) = crate::file_info::FileInfo::from_path(path)
-                {
-                    self.file_list.push(info);
-                }
-            }
-
             if self.file_list.len() > 0 {
                 let idx = data.index.min(self.file_list.len() - 1);
                 self.file_list.navigate_to(idx);
@@ -1424,6 +1412,42 @@ mod tests {
     use std::io::Write;
 
     use crate::test_helpers::test_document;
+
+    #[test]
+    fn mixed_bookmark_restores_selected_file_and_includes_pdf_in_multiple_open() {
+        let dir = setup_test_dir("mixed_bookmark", 2);
+        let image = dir.join("image_000.png");
+        let pdf = dir.join("pages.pdf");
+        let bookmark = dir.join("mixed.gvbm");
+        std::fs::write(
+            &pdf,
+            crate::test_helpers::pdf_with_page_sizes(&["3 1.5", "1.5 3"]),
+        )
+        .unwrap();
+        let (mut doc, _events) = test_document();
+        doc.open_multiple(&[image, pdf]).unwrap();
+        let index = doc
+            .file_list
+            .files()
+            .iter()
+            .position(|f| f.source.file_path().is_some())
+            .unwrap();
+        doc.navigate_to(index);
+        let saved = doc.bookmark_snapshot();
+        crate::bookmark::save_bookmark(&bookmark, &saved.entries, saved.index).unwrap();
+
+        doc.open(&bookmark).unwrap();
+        assert_eq!(doc.file_list.len(), 3);
+        assert_eq!(doc.current_source(), Some(&saved.entries[index]));
+        assert_eq!(doc.current_image().unwrap().width, 1);
+
+        doc.open_multiple(&[bookmark, dir.join("image_001.png")])
+            .unwrap();
+        assert_eq!(doc.file_list.len(), 4);
+        for source in &saved.entries {
+            assert!(doc.file_list.files().iter().any(|f| f.source == *source));
+        }
+    }
 
     #[test]
     fn bookmark_snapshot_loads_pending_selection_and_preserves_displayed_edit() {
