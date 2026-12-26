@@ -1,11 +1,29 @@
 use anyhow::Result;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::HFONT;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::dialog::{ID_EDIT_BASE, client_size, create_control, show_dialog};
 
+struct RestoreDpiContext(DPI_AWARENESS_CONTEXT);
+
+impl Drop for RestoreDpiContext {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            unsafe {
+                SetThreadDpiAwarenessContext(self.0);
+            }
+        }
+    }
+}
+
 pub fn show_info_dialog(parent: HWND, title: &str, text: &str, font: HFONT) -> Result<()> {
+    let _restore = RestoreDpiContext(unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED)
+    });
     show_dialog(
         parent,
         title,
