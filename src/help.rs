@@ -28,7 +28,15 @@ const MAJOR_ACTIONS: &[(Action, &str)] = &[
 
 pub fn build_help(keys: &KeyConfig) -> String {
     let mut text = String::from(
-        "使い方:\n  ぐらびゅ.exe [オプション] [ファイルパス]\n\nオプション:\n  --help, -h        このヘルプを表示します\n  --register        ファイル関連付け・コンテキストメニュー・送るを一括登録します\n  --unregister      一括解除します\n\n主要キーバインド:\n",
+        "使い方:
+  ぐらびゅ.exe [ファイルパス]  指定した画像を開きます
+
+ぐらびゅ.exe に単独で指定するオプション:
+  --help, -h    このヘルプを表示します
+  --register    ファイル関連付け・コンテキストメニュー・「送る」に一括登録します
+  --unregister  一括解除します
+
+主要キーバインド:\n",
     );
     for &(action, label) in MAJOR_ACTIONS {
         let keys = keys.key_labels(action);
