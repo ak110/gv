@@ -862,12 +862,15 @@ impl Document {
     }
 
     pub fn navigate(&mut self, navigation: Navigation) -> bool {
+        let previous = self.file_list.current_index();
         if !self.file_list.navigate(navigation) {
             return false;
         }
+        let image_changed =
+            previous.map(|index| &self.file_list.files()[index].source) != self.current_source();
         self.last_navigation_direction = navigation.direction();
         self.load_current();
-        true
+        image_changed
     }
 
     fn load_current(&mut self) {
@@ -1290,12 +1293,20 @@ impl Document {
         self.kept_edits.set_limit(limit);
     }
 
-    pub fn leaving_exceeds_edit_memory(&self) -> bool {
-        self.has_unsaved_edit()
-            && self
-                .current_image
-                .as_ref()
-                .is_some_and(|image| !self.kept_edits.has_room_for(image.memory_size()))
+    pub fn navigation_requires_discard(&self, navigation: Navigation) -> bool {
+        if !self.has_unsaved_edit() {
+            return false;
+        }
+        let Some(target) = self.file_list.navigation_target(navigation) else {
+            return false;
+        };
+        let destination = &self.file_list.files()[target].source;
+        self.current_source() != Some(destination)
+            && self.current_image.as_ref().is_some_and(|image| {
+                !self
+                    .kept_edits
+                    .has_room_for(image.memory_size(), destination)
+            })
     }
 
     /// `navigate`の後も同じ画像を表示している時は、その編集を捨てずに残す。 (pyfltr: allow-comment)

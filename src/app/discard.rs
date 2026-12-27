@@ -159,16 +159,8 @@ impl AppWindow {
     }
 
     pub(crate) fn navigate_with_guard(&mut self, navigation: Navigation) {
-        if !self.document.leaving_exceeds_edit_memory() {
+        if !self.document.navigation_requires_discard(navigation) {
             self.apply_navigation(navigation, false);
-            return;
-        }
-        if self
-            .document
-            .file_list()
-            .navigation_target(navigation)
-            .is_none()
-        {
             return;
         }
         self.stop_slideshow();
@@ -572,6 +564,29 @@ mod tests {
     }
 
     #[test]
+    fn repeated_source_keeps_the_displayed_edit_without_extra_memory() {
+        let dir = TempDir::new("edit_repeated");
+        let app = open_images(&dir, 1);
+        app.with_app(|state| {
+            let duplicate = FileInfo::from_path(state.document.current_path().unwrap()).unwrap();
+            state.document.append_test_file(duplicate);
+            state.document.set_edit_memory_limit(0);
+        });
+        edit(&app);
+        app.with_app(AppWindow::on_paint);
+        app.drag_select((0, 0), (3, 3));
+        let selected = app.borrow().selection.current_rect().unwrap();
+        with_test_driver(
+            |_| panic!("unexpected prompt for repeated source"),
+            || act(&app, Action::NavigateForward),
+        );
+        assert_eq!(app.borrow().document.file_list().current_index(), Some(1));
+        assert!(shows_edit(&app));
+        assert_eq!(app.borrow().selection.current_rect(), Some(selected));
+        app.destroy();
+    }
+
+    #[test]
     fn navigation_asks_only_when_edit_does_not_fit_in_memory() {
         let dir = TempDir::new("edit_limit");
         let app = open_images(&dir, 3);
@@ -579,6 +594,18 @@ mod tests {
         edit(&app);
         act(&app, Action::NavigateForward);
         edit(&app);
+        for (action, index) in [(Action::NavigateBack, 0), (Action::NavigateForward, 1)] {
+            with_test_driver(
+                |_| panic!("the destination edit returns to the display"),
+                || act(&app, action),
+            );
+            assert_eq!(
+                app.borrow().document.file_list().current_index(),
+                Some(index)
+            );
+            assert!(shows_edit(&app));
+            assert!(app.borrow().document.has_unsaved_edit());
+        }
         app.with_app(AppWindow::on_paint);
         app.drag_select((0, 0), (3, 3));
         let selected = app.borrow().selection.current_rect().unwrap();

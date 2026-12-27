@@ -34,8 +34,12 @@ impl KeptEdits {
         Some(self.edits.remove(index))
     }
 
-    pub fn has_room_for(&self, size: usize) -> bool {
-        let unsaved: usize = self.unsaved().map(|edit| edit.image.memory_size()).sum();
+    pub fn has_room_for(&self, size: usize, destination: &FileSource) -> bool {
+        let unsaved: usize = self
+            .unsaved()
+            .filter(|edit| edit.source != *destination)
+            .map(|edit| edit.image.memory_size())
+            .sum();
         unsaved.saturating_add(size) <= self.limit
     }
 
