@@ -64,8 +64,7 @@ fn parse<'a>(batch: &'a str, extras: &[PathBuf]) -> (Vec<Op<'a>>, HashMap<&'a st
             Op::IfBackupExists(label)
         } else if let Some(index) = extras.iter().position(|path| {
             line == format!(
-                r#"copy /y "{}" "install/{}""#,
-                path.display(),
+                r#"copy /y "work/{0}" "install/{0}""#,
                 path.file_name().unwrap().display()
             )
         }) {
@@ -100,20 +99,24 @@ fn parse<'a>(batch: &'a str, extras: &[PathBuf]) -> (Vec<Op<'a>>, HashMap<&'a st
 }
 
 fn explore(extra_count: usize, allow_restart: bool) -> (usize, Vec<(State, &'static str)>) {
-    let extras = ["work/extra-a", "work/extra-b"]
+    let extras = ["work%TEMP%/extra-a", "work%TEMP%/extra-b"]
         .into_iter()
         .take(extra_count)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
     let raw = build_update_batch_bytes(
-        Path::new("work/update.bat"),
-        Path::new("work/update.exe"),
-        Path::new("install/gv.exe"),
+        Path::new("work%TEMP%/update.bat"),
+        Path::new("work%TEMP%/update.exe"),
+        Path::new("install100%/gv.exe"),
         &extras,
         42,
     )
     .unwrap();
-    let batch = std::str::from_utf8(&raw[3..]).unwrap().replace('\\', "/");
+    let batch = std::str::from_utf8(&raw[3..])
+        .unwrap()
+        .replace('\\', "/")
+        .replace("work%%TEMP%%", "work")
+        .replace("install100%%", "install");
     let (code, labels) = parse(&batch, &extras);
     let mut pending = [File::Absent, File::Original]
         .into_iter()

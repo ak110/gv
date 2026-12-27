@@ -238,6 +238,10 @@ fn generate_update_batch(
     Ok(())
 }
 
+fn batch_literal(value: &std::ffi::OsStr) -> String {
+    value.to_string_lossy().replace('%', "%%")
+}
+
 fn build_update_batch_bytes(
     batch_path: &std::path::Path,
     update_exe: &std::path::Path,
@@ -259,12 +263,11 @@ fn build_update_batch_bytes(
             let file_name = src
                 .file_name()
                 .expect("extra_filesにはファイル名を持つパスのみが渡される前提");
-            let file_name = file_name.to_string_lossy();
-            let dest = target_dir.join(file_name.as_ref());
+            let dest = target_dir.join(file_name);
             format!(
                 "copy /y \"{}\" \"{}\"\nif errorlevel 1 goto extra_copy_failed",
-                src.display(),
-                dest.display()
+                batch_literal(src.as_os_str()),
+                batch_literal(dest.as_os_str())
             )
         })
         .collect::<Vec<_>>()
@@ -346,18 +349,20 @@ start "" /D "%TEMP%" "{target}"
 cd /d "%TEMP%" & rmdir /s /q "{work}" & exit 0
 "#,
         pid = pid,
-        update = update_exe.display(),
-        target = target_exe.display(),
-        work = work_dir.display(),
-        old = old_exe.display(),
-        old_name = old_exe
-            .file_name()
-            .expect("old_exe は target_exe を元に組み立てるためファイル名を持つ前提")
-            .to_string_lossy(),
-        target_name = target_exe
-            .file_name()
-            .expect("target_exe は crate::paths::exe_path() 由来でファイル名を持つ前提")
-            .to_string_lossy(),
+        update = batch_literal(update_exe.as_os_str()),
+        target = batch_literal(target_exe.as_os_str()),
+        work = batch_literal(work_dir.as_os_str()),
+        old = batch_literal(old_exe.as_os_str()),
+        old_name = batch_literal(
+            old_exe
+                .file_name()
+                .expect("old_exe は target_exe を元に組み立てるためファイル名を持つ前提")
+        ),
+        target_name = batch_literal(
+            target_exe
+                .file_name()
+                .expect("target_exe は crate::paths::exe_path() 由来でファイル名を持つ前提")
+        ),
         extra_copy_commands = extra_copy_commands,
     );
 
@@ -377,25 +382,20 @@ fn launch_batch(batch_path: &std::path::Path) -> Result<()> {
     let work_dir = batch_path
         .parent()
         .context("更新用バッチの親ディレクトリ取得失敗")?;
-    let result = std::process::Command::new("cmd.exe")
-        .raw_arg(cmd_batch_args("/k", batch_path))
+    let mut command = std::process::Command::new("cmd.exe");
+    command
+        .arg("/k")
+        .arg(Path::new(".").join(batch_path.file_name().context("更新用バッチ名の取得失敗")?))
         .current_dir(work_dir)
-        .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
-        .spawn();
+        .creation_flags(CREATE_BREAKAWAY_FROM_JOB);
 
-    if result.is_err() {
-        std::process::Command::new("cmd.exe")
-            .raw_arg(cmd_batch_args("/k", batch_path))
-            .current_dir(work_dir)
+    if command.spawn().is_err() {
+        command
+            .creation_flags(0)
             .spawn()
             .context("バッチスクリプト起動失敗")?;
     }
     Ok(())
-}
-
-/// `cmd.exe`はパスに`(`・`&`などがあると先頭と末尾の引用符を外す（`cmd /?`）ため、全体をもう一重引用符で囲む。 (pyfltr: allow-comment)
-fn cmd_batch_args(switch: &str, batch_path: &Path) -> String {
-    format!("{switch} \"\"{}\"\"", batch_path.display())
 }
 
 fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
@@ -438,7 +438,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let dir = crate::test_helpers::TempDir::new("batch_launch");
-        let folder = dir.join("John (Work) & a^b");
+        let folder = dir.join("John (Work) & a^b %TEMP%");
         std::fs::create_dir(&folder).unwrap();
         let batch = folder.join("update.bat");
         std::fs::write(
@@ -652,9 +652,11 @@ mod tests {
     #[test]
     fn batch_execution_copies_extra_files() {
         let base_dir = crate::test_helpers::TempDir::new("batch_extra");
-        let install_dir = base_dir.join("install");
+        let install_dir = base_dir.join("install 100%");
+        let staging = base_dir.join("stage %TEMP%");
+        std::fs::create_dir(&staging).unwrap();
         let temp_dir = crate::temp_cleanup::create_temp_dir_in(
-            &base_dir,
+            &staging,
             crate::temp_cleanup::TempPurpose::Update,
         )
         .unwrap();
@@ -687,10 +689,14 @@ mod tests {
         let bytes = std::fs::read(&batch_path).unwrap();
         let bytes = neutralize_batch_line(&bytes, b"start ");
         let test_batch = temp_dir.join("update_test.bat");
-        std::fs::write(&test_batch, bytes).unwrap();
+        let script = String::from_utf8(bytes)
+            .unwrap()
+            .replace("pause >nul", "exit /b 1");
+        std::fs::write(&test_batch, script).unwrap();
 
         let output = std::process::Command::new("cmd.exe")
-            .args(["/c", &test_batch.display().to_string()])
+            .current_dir(&temp_dir)
+            .args(["/c", r".\update_test.bat"])
             .output()
             .expect("cmd.exe実行失敗");
 
