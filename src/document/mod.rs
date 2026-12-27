@@ -1252,12 +1252,27 @@ impl Document {
         }
 
         let target = candidates.into_iter().find_map(|source| {
-            self.file_list.files().iter().position(|f| match source {
-                FileSource::PendingContainer { container_path } => {
-                    f.source.bookmark_container_key().as_ref() == Some(container_path)
+            let files = self.file_list.files();
+            match source {
+                FileSource::File(_) => {
+                    let earlier = data.entries[..data.index]
+                        .iter()
+                        .filter(|s| *s == source)
+                        .count();
+                    files
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| &f.source == source)
+                        .nth(earlier)
+                        .map(|(index, _)| index)
                 }
-                _ => FileList::source_matches(&f.source, source),
-            })
+                FileSource::PendingContainer { container_path } => files.iter().position(|f| {
+                    f.source.bookmark_container_key().as_ref() == Some(container_path)
+                }),
+                _ => files
+                    .iter()
+                    .position(|f| FileList::source_matches(&f.source, source)),
+            }
         });
         if let Some(index) = target {
             self.file_list.navigate_to(index);
@@ -1423,6 +1438,31 @@ mod tests {
     use std::io::Write;
 
     use crate::test_helpers::test_document;
+
+    #[test]
+    fn bookmark_reopens_the_selected_occurrence_of_a_repeated_path() {
+        let dir = setup_test_dir("bookmark_duplicate", 3);
+        let [a, b, c] = [0, 1, 2]
+            .map(|i| Document::canonicalize(&dir.join(format!("image_{i:03}.png"))).unwrap());
+        let bookmark = dir.join("duplicate.gvbm");
+        crate::bookmark::save_bookmark(&bookmark, &[FileSource::File(b.clone())], Some(0)).unwrap();
+        let (mut doc, _rx) = test_document();
+        doc.open_multiple(&[a.clone(), b.clone(), c.clone(), bookmark.clone()])
+            .unwrap();
+        doc.navigate_to(2);
+        let saved = doc.bookmark_snapshot();
+        assert_eq!(saved.entries[1], saved.entries[2]);
+        crate::bookmark::save_bookmark(&bookmark, &saved.entries, saved.index).unwrap();
+        for remove_first in [false, true] {
+            if remove_first {
+                std::fs::remove_file(&a).unwrap();
+            }
+            doc.open(&bookmark).unwrap();
+            assert_eq!(doc.current_source().unwrap().file_path(), Some(b.as_path()));
+            doc.navigate_relative(1);
+            assert_eq!(doc.current_source().unwrap().file_path(), Some(c.as_path()));
+        }
+    }
 
     #[test]
     fn legacy_bookmark_with_an_archive_starts_at_its_first_image() {
