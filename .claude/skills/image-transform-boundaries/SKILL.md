@@ -7,7 +7,7 @@ verifies:
   - src/filter/transform/exhaustive.rs
   - src/selection.rs
   - src/image/standard.rs
-verified-digest: 3e764475f36945615fee625e3be40011a3c4f97479832824de2c84731be57914
+verified-digest: 341ffb9272796953c27a5813420bb2463c9bf3d1925e776333b126a4f6f68994
 ---
 
 # 画像の幾何変換の境界

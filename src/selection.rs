@@ -60,6 +60,14 @@ pub enum HandleKind {
     BottomRight,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenHandle {
+    pub kind: HandleKind,
+    pub x: f32,
+    pub y: f32,
+    pub half_size: f32,
+}
+
 #[derive(Debug, Clone)]
 pub enum SelectionState {
     None,
@@ -91,7 +99,7 @@ pub struct Selection {
 }
 
 const HANDLE_HIT_RADIUS: f32 = 6.0;
-pub const HANDLE_DRAW_SIZE: f32 = 5.0;
+const HANDLE_DRAW_SIZE: f32 = 5.0;
 
 impl Selection {
     pub fn new() -> Self {
@@ -147,37 +155,32 @@ impl Selection {
     ) {
         let (px, py) = screen_to_image(sx, sy, draw_rect, img_width, img_height);
 
+        if let SelectionState::Selected { rect } = &self.state
+            && let Some(handle) =
+                hit_test_handle(sx, sy, rect, draw_rect, img_width, img_height, ui_scale)
+        {
+            self.state = SelectionState::Resizing {
+                start_rect: *rect,
+                rect: *rect,
+                handle,
+                start_px: px.clamp(0, img_width as i32),
+                start_py: py.clamp(0, img_height as i32),
+            };
+            return;
+        }
+
         if px < 0 || py < 0 || px >= img_width as i32 || py >= img_height as i32 {
             return;
         }
 
         match &self.state {
-            SelectionState::Selected { rect } => {
-                if let Some(handle) =
-                    hit_test_handle(sx, sy, rect, draw_rect, img_width, img_height, ui_scale)
-                {
-                    self.state = SelectionState::Resizing {
-                        start_rect: *rect,
-                        rect: *rect,
-                        handle,
-                        start_px: px,
-                        start_py: py,
-                    };
-                    return;
-                }
-                if rect.x <= px && px < rect.right() && rect.y <= py && py < rect.bottom() {
-                    self.state = SelectionState::Moving {
-                        rect: *rect,
-                        start_px: px,
-                        start_py: py,
-                    };
-                    return;
-                }
-                self.state = SelectionState::Drawing {
+            SelectionState::Selected { rect }
+                if rect.x <= px && px < rect.right() && rect.y <= py && py < rect.bottom() =>
+            {
+                self.state = SelectionState::Moving {
+                    rect: *rect,
                     start_px: px,
                     start_py: py,
-                    current_px: px,
-                    current_py: py,
                 };
             }
             _ => {
@@ -288,7 +291,15 @@ impl Selection {
         }
 
         let (px, py) = screen_to_image(sx, sy, draw_rect, img_width, img_height);
-        if rect.x <= px && px < rect.right() && rect.y <= py && py < rect.bottom() {
+        if 0 <= px
+            && px < img_width as i32
+            && 0 <= py
+            && py < img_height as i32
+            && rect.x <= px
+            && px < rect.right()
+            && rect.y <= py
+            && py < rect.bottom()
+        {
             HitTestResult::Inside
         } else {
             HitTestResult::Outside
@@ -341,33 +352,63 @@ fn hit_test_handle(
     img_height: u32,
     ui_scale: f32,
 ) -> Option<HandleKind> {
-    let handles = handle_positions(rect);
+    let (handles, _) = screen_handles(rect, draw_rect, img_width, img_height, ui_scale);
     let r = HANDLE_HIT_RADIUS * ui_scale;
 
-    for (kind, hx, hy) in handles {
-        let (screen_x, screen_y) = image_to_screen(hx, hy, draw_rect, img_width, img_height);
-        if (sx - screen_x).abs() <= r && (sy - screen_y).abs() <= r {
-            return Some(kind);
-        }
-    }
-    None
+    handles
+        .into_iter()
+        .filter(|h| (sx - h.x).abs() <= r && (sy - h.y).abs() <= r)
+        .min_by(|a, b| {
+            let da = (sx - a.x).powi(2) + (sy - a.y).powi(2);
+            let db = (sx - b.x).powi(2) + (sy - b.y).powi(2);
+            da.total_cmp(&db)
+        })
+        .map(|h| h.kind)
 }
 
-pub fn handle_positions(rect: &PixelRect) -> [(HandleKind, i32, i32); 8] {
-    let mx = rect.x + rect.width / 2;
-    let my = rect.y + rect.height / 2;
-    let r = rect.right();
-    let b = rect.bottom();
-    [
-        (HandleKind::TopLeft, rect.x, rect.y),
-        (HandleKind::Top, mx, rect.y),
-        (HandleKind::TopRight, r, rect.y),
-        (HandleKind::Left, rect.x, my),
-        (HandleKind::Right, r, my),
-        (HandleKind::BottomLeft, rect.x, b),
-        (HandleKind::Bottom, mx, b),
-        (HandleKind::BottomRight, r, b),
-    ]
+pub fn screen_handles(
+    rect: &PixelRect,
+    draw_rect: &DrawRect,
+    img_width: u32,
+    img_height: u32,
+    ui_scale: f32,
+) -> ([ScreenHandle; 8], bool) {
+    let (left, top) = image_to_screen(rect.x, rect.y, draw_rect, img_width, img_height);
+    let (right, bottom) = image_to_screen(
+        rect.right(),
+        rect.bottom(),
+        draw_rect,
+        img_width,
+        img_height,
+    );
+    let mid_x = f32::midpoint(left, right);
+    let mid_y = f32::midpoint(top, bottom);
+
+    let hs = HANDLE_DRAW_SIZE * ui_scale;
+    let compact = (right - left).min(bottom - top) <= 4.0 * hs;
+    let (half_size, offset) = if compact {
+        (hs / 2.0, hs / 2.0)
+    } else {
+        (hs, 0.0)
+    };
+
+    let make = |kind, x, y| ScreenHandle {
+        kind,
+        x,
+        y,
+        half_size,
+    };
+    let handles = [
+        make(HandleKind::TopLeft, left - offset, top - offset),
+        make(HandleKind::Top, mid_x, top - offset),
+        make(HandleKind::TopRight, right + offset, top - offset),
+        make(HandleKind::Left, left - offset, mid_y),
+        make(HandleKind::Right, right + offset, mid_y),
+        make(HandleKind::BottomLeft, left - offset, bottom + offset),
+        make(HandleKind::Bottom, mid_x, bottom + offset),
+        make(HandleKind::BottomRight, right + offset, bottom + offset),
+    ];
+    (handles, compact)
 }
 
 fn apply_resize(rect: PixelRect, handle: HandleKind, dx: i32, dy: i32) -> PixelRect {
@@ -732,5 +773,129 @@ mod tests {
             sel.hit_test_at(cx - off, cy - off, &dr, 100, 100, 1.5),
             HitTestResult::Handle(HandleKind::TopLeft)
         );
+    }
+
+    #[test]
+    fn full_image_selection_bottom_right_outside_handle_resizes() {
+        let dr = DrawRect {
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 80.0,
+        };
+        let mut sel = Selection {
+            state: SelectionState::Selected {
+                rect: PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: 100,
+                    height: 80,
+                },
+            },
+        };
+        let sx = 113.0;
+        let sy = 103.0;
+        assert_eq!(
+            sel.hit_test_at(sx, sy, &dr, 100, 80, 1.0),
+            HitTestResult::Handle(HandleKind::BottomRight)
+        );
+        sel.on_mouse_down(sx, sy, &dr, 100, 80, 1.0);
+        assert!(matches!(
+            sel.state,
+            SelectionState::Resizing {
+                handle: HandleKind::BottomRight,
+                ..
+            }
+        ));
+        sel.on_mouse_move(90.0, 70.0, &dr, 100, 80);
+        sel.on_mouse_up(100, 80);
+        assert_eq!(
+            sel.current_rect(),
+            Some(PixelRect {
+                x: 0,
+                y: 0,
+                width: 80,
+                height: 50,
+            })
+        );
+    }
+
+    #[test]
+    fn outside_image_without_handle_does_not_start_drawing() {
+        let dr = DrawRect {
+            x: 20.0,
+            y: 20.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        let mut sel = Selection::new();
+        sel.on_mouse_down(5.0, 5.0, &dr, 100, 100, 1.0);
+        assert!(!sel.is_dragging());
+        assert!(sel.current_rect().is_none());
+
+        sel.state = SelectionState::Selected {
+            rect: PixelRect {
+                x: 20,
+                y: 20,
+                width: 40,
+                height: 40,
+            },
+        };
+        sel.on_mouse_down(5.0, 5.0, &dr, 100, 100, 1.0);
+        assert!(sel.is_selected());
+        assert!(!sel.is_dragging());
+    }
+
+    #[test]
+    fn small_selection_drawn_handle_centers_match_hit_test_and_mouse_down() {
+        let img_w = 100u32;
+        let img_h = 100u32;
+        let dr = DrawRect {
+            x: 20.0,
+            y: 20.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        for ui_scale in [1.0f32, 1.5, 2.0] {
+            for size in [1i32, 2, 3, 5, 10, 20] {
+                let positions = [
+                    (0, 0),
+                    (img_w as i32 - size, 0),
+                    (0, img_h as i32 - size),
+                    (img_w as i32 - size, img_h as i32 - size),
+                    ((img_w as i32 - size) / 2, (img_h as i32 - size) / 2),
+                ];
+                for (rx, ry) in positions {
+                    let rect = PixelRect {
+                        x: rx,
+                        y: ry,
+                        width: size,
+                        height: size,
+                    };
+                    let (handles, _) = screen_handles(&rect, &dr, img_w, img_h, ui_scale);
+                    for h in handles {
+                        let mut sel = Selection {
+                            state: SelectionState::Selected { rect },
+                        };
+                        assert_eq!(
+                            sel.hit_test_at(h.x, h.y, &dr, img_w, img_h, ui_scale),
+                            HitTestResult::Handle(h.kind),
+                            "hit_test_at mismatch: scale={ui_scale} size={size} pos=({rx},{ry}) handle={:?}",
+                            h.kind
+                        );
+                        sel.on_mouse_down(h.x, h.y, &dr, img_w, img_h, ui_scale);
+                        assert!(
+                            matches!(
+                                sel.state,
+                                SelectionState::Resizing { handle, .. } if handle == h.kind
+                            ),
+                            "on_mouse_down mismatch: scale={ui_scale} size={size} pos=({rx},{ry}) expected={:?} got={:?}",
+                            h.kind,
+                            sel.state
+                        );
+                    }
+                }
+            }
+        }
     }
 }

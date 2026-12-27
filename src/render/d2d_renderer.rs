@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use super::layout::{DrawRect, Layout, LayoutChange};
 use crate::config::DisplayConfig;
 use crate::image::DecodedImage;
-use crate::selection::{self, HANDLE_DRAW_SIZE, PixelRect};
+use crate::selection::{self, PixelRect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -846,8 +846,8 @@ impl TargetResources {
                 img_height,
             );
 
-            let hs = HANDLE_DRAW_SIZE * ui_scale;
-            let compact = (right - left).min(bottom - top) <= 4.0 * hs;
+            let (handles, compact) =
+                selection::screen_handles(sel_rect, draw_rect, img_width, img_height, ui_scale);
             let outline = |offset: f32| D2D_RECT_F {
                 left: left - offset,
                 top: top - offset,
@@ -889,34 +889,12 @@ impl TargetResources {
                     None,
                 );
 
-                let handles = selection::handle_positions(sel_rect);
-                for (_kind, hx, hy) in &handles {
-                    let (sx, sy) =
-                        selection::image_to_screen(*hx, *hy, draw_rect, img_width, img_height);
-                    // 小さい選択範囲では、つまみを当たり判定の外側半分に収める。 (pyfltr: allow-comment)
-                    let (sx, sy, hs) = if compact {
-                        let offset = |value, start, end| {
-                            if value == start {
-                                -hs / 2.0
-                            } else if value == end {
-                                hs / 2.0
-                            } else {
-                                0.0
-                            }
-                        };
-                        (
-                            sx + offset(*hx, sel_rect.x, sel_rect.right()),
-                            sy + offset(*hy, sel_rect.y, sel_rect.bottom()),
-                            hs / 2.0,
-                        )
-                    } else {
-                        (sx, sy, hs)
-                    };
+                for handle in &handles {
                     let handle_rect = D2D_RECT_F {
-                        left: sx - hs,
-                        top: sy - hs,
-                        right: sx + hs,
-                        bottom: sy + hs,
+                        left: handle.x - handle.half_size,
+                        top: handle.y - handle.half_size,
+                        right: handle.x + handle.half_size,
+                        bottom: handle.y + handle.half_size,
                     };
                     self.render_target
                         .FillRectangle(std::ptr::from_ref(&handle_rect), &white_brush);
