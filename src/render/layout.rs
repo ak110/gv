@@ -85,6 +85,24 @@ impl Layout {
         window_width: f32,
         window_height: f32,
     ) -> DrawRect {
+        let scale = self.effective_scale(image_width, image_height, window_width, window_height);
+        let width = (image_width as f32 * scale).round().max(1.0);
+        let height = (image_height as f32 * scale).round().max(1.0);
+        DrawRect {
+            x: ((window_width - width) / 2.0).floor(),
+            y: ((window_height - height) / 2.0).floor(),
+            width,
+            height,
+        }
+    }
+
+    pub fn effective_scale(
+        &self,
+        image_width: u32,
+        image_height: u32,
+        window_width: f32,
+        window_height: f32,
+    ) -> f32 {
         let img_w = image_width as f32;
         let img_h = image_height as f32;
 
@@ -97,46 +115,14 @@ impl Layout {
         let avail_w = (window_width - margin * 2.0).max(1.0);
         let avail_h = (window_height - margin * 2.0).max(1.0);
 
-        let scale = match self.mode {
-            DisplayMode::AutoShrink => {
-                let scale_x = avail_w / img_w;
-                let scale_y = avail_h / img_h;
-                scale_x.min(scale_y).min(1.0)
-            }
-            DisplayMode::AutoFit => {
-                let scale_x = avail_w / img_w;
-                let scale_y = avail_h / img_h;
-                scale_x.min(scale_y)
-            }
-            DisplayMode::AutoEnlarge => {
-                let scale_x = avail_w / img_w;
-                let scale_y = avail_h / img_h;
-                scale_x.min(scale_y).max(1.0)
-            }
+        let fit = (avail_w / img_w).min(avail_h / img_h);
+        match self.mode {
+            DisplayMode::AutoShrink => fit.min(1.0),
+            DisplayMode::AutoFit => fit,
+            DisplayMode::AutoEnlarge => fit.max(1.0),
             DisplayMode::Original => 1.0,
             DisplayMode::Fixed(s) => s,
-        };
-
-        let draw_w = img_w * scale;
-        let draw_h = img_h * scale;
-
-        DrawRect {
-            x: (window_width - draw_w) / 2.0,
-            y: (window_height - draw_h) / 2.0,
-            width: draw_w,
-            height: draw_h,
         }
-    }
-
-    pub fn effective_scale(
-        &self,
-        image_width: u32,
-        image_height: u32,
-        window_width: f32,
-        window_height: f32,
-    ) -> f32 {
-        let rect = self.calculate(image_width, image_height, window_width, window_height);
-        rect.width / image_width as f32
     }
 
     pub fn zoom_in(
@@ -274,6 +260,28 @@ mod tests {
             let rect = layout.calculate(160, 120, 317.0, 120.0);
             assert_eq!((rect.y, rect.width, rect.height), (30.0, 80.0, 60.0));
         }
+    }
+
+    #[test]
+    fn fractional_fit_keeps_pixels_aligned_and_zoom_uses_unrounded_scale() {
+        let mut layout = Layout::new();
+        assert_eq!(
+            layout.calculate(3, 2, 100.0, 100.0),
+            DrawRect {
+                x: 0.0,
+                y: 16.0,
+                width: 100.0,
+                height: 67.0,
+            }
+        );
+        let thin = layout.calculate(1, 1000, 100.0, 100.0);
+        assert_eq!((thin.width, thin.height), (1.0, 100.0));
+        layout.zoom_reset();
+        for _ in 0..2 {
+            layout.zoom_in(1, 100, 200.0, 200.0);
+        }
+        let zoomed = layout.calculate(1, 100, 200.0, 200.0);
+        assert_eq!((zoomed.width, zoomed.height), (2.0, 196.0));
     }
 
     #[test]

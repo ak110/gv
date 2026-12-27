@@ -811,8 +811,9 @@ impl TargetResources {
                     .FillRectangle(std::ptr::from_ref(&rect), &brush);
             }
 
-            for y in grid_lines(draw_rect.y, visible.y, bottom, scale, img_height) {
-                let sy = draw_rect.y + y as f32 * scale;
+            let scale_y = draw_rect.height / img_height as f32;
+            for y in grid_lines(draw_rect.y, visible.y, bottom, scale_y, img_height) {
+                let sy = draw_rect.y + y as f32 * scale_y;
                 let rect = D2D_RECT_F {
                     left: visible.x,
                     top: sy - half,
@@ -1071,6 +1072,38 @@ mod tests {
             (size.width, size.height),
             (pixel.width as f32, pixel.height as f32)
         );
+    }
+
+    #[test]
+    fn original_pixels_survive_odd_viewport_and_panel() {
+        let window = HiddenWindow::new();
+        let mut renderer = D2DRenderer::new(window.0, &DisplayConfig::default()).unwrap();
+        renderer.update_layout(LayoutChange::ZoomReset);
+        let image = DecodedImage {
+            data: (0..9).flat_map(|i| [255 * (i % 2), 0, 0, 255]).collect(),
+            width: 3,
+            height: 3,
+        };
+        for panel in [0, 41] {
+            renderer.set_draw_offset(panel as f32);
+            for width in [200, 201] {
+                for height in [200, 201] {
+                    renderer.resize(width, height).unwrap();
+                    renderer.draw(Some(&image), None).unwrap();
+                    let x = panel + (width - panel - 3) / 2;
+                    let y = (height - 3) / 2;
+                    for i in 0..9 {
+                        let pixel = renderer.drawn_pixel(x + i % 3, y + i / 3);
+                        assert_eq!(
+                            pixel,
+                            [255 * (i % 2) as u8, 0, 0],
+                            "{width}x{height} panel={panel} i={i}"
+                        );
+                    }
+                }
+            }
+            renderer.update_layout(LayoutChange::ToggleMargin);
+        }
     }
 
     #[test]

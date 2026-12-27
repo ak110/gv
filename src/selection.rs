@@ -313,8 +313,10 @@ pub fn screen_to_image(
     if draw_rect.width <= 0.0 || draw_rect.height <= 0.0 {
         return (0, 0);
     }
-    let px = ((sx - draw_rect.x) / draw_rect.width * img_width as f32).floor() as i32;
-    let py = ((sy - draw_rect.y) / draw_rect.height * img_height as f32).floor() as i32;
+    let px = (f64::from(sx - draw_rect.x) * f64::from(img_width) / f64::from(draw_rect.width))
+        .floor() as i32;
+    let py = (f64::from(sy - draw_rect.y) * f64::from(img_height) / f64::from(draw_rect.height))
+        .floor() as i32;
     (px, py)
 }
 
@@ -325,8 +327,8 @@ pub fn image_to_screen(
     img_width: u32,
     img_height: u32,
 ) -> (f32, f32) {
-    let sx = draw_rect.x + px as f32 / img_width as f32 * draw_rect.width;
-    let sy = draw_rect.y + py as f32 / img_height as f32 * draw_rect.height;
+    let sx = draw_rect.x + px as f32 * (draw_rect.width / img_width as f32);
+    let sy = draw_rect.y + py as f32 * (draw_rect.height / img_height as f32);
     (sx, sy)
 }
 
@@ -390,6 +392,21 @@ fn apply_resize(rect: PixelRect, handle: HandleKind, dx: i32, dy: i32) -> PixelR
 mod tests {
     use super::*;
     use crate::test_helpers::test_draw_rect;
+
+    #[test]
+    fn original_pixel_boundaries_round_trip() {
+        let rect = DrawRect {
+            x: 1.0,
+            y: 2.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        for i in 0..=100 {
+            let (x, y) = image_to_screen(i, i, &rect, 100, 100);
+            assert_eq!((x, y), ((i + 1) as f32, (i + 2) as f32));
+            assert_eq!(screen_to_image(x, y, &rect, 100, 100), (i, i));
+        }
+    }
 
     #[test]
     fn screen_to_image_basic() {
