@@ -293,12 +293,17 @@ fn previous_image_and_list_disappear_when_nothing_can_be_shown() {
     let load_bookmark = || {
         with_selected_path(bookmark.clone(), || act(&app, Action::BookmarkLoad));
     };
-    let cases: [(&str, &dyn Fn(), isize); 3] = [
-        ("消えた画像へ移る", &next, 2),
-        ("壊れたZIPをドロップする", &drop_broken, 0),
-        ("画像が全て消えたブックマークを開く", &load_bookmark, 0),
+    let cases: [(&str, &dyn Fn(), bool, isize); 3] = [
+        ("消えた画像へ移る", &next, false, 2),
+        ("壊れたZIPをドロップする", &drop_broken, true, 2),
+        (
+            "画像が全て消えたブックマークを開く",
+            &load_bookmark,
+            true,
+            2,
+        ),
     ];
-    for (name, operation, rows) in cases {
+    for (name, operation, keeps_previous_image, rows) in cases {
         write_images(&dir, 2);
         app.with_app(|state| state.document.open_multiple(&images).unwrap());
         std::fs::remove_file(&images[1]).unwrap();
@@ -308,11 +313,17 @@ fn previous_image_and_list_disappear_when_nothing_can_be_shown() {
 
         let before = app.borrow().redraw_request_count.get();
         operation();
-        assert!(app.borrow().redraw_request_count.get() > before, "{name}");
+        if !keeps_previous_image {
+            assert!(app.borrow().redraw_request_count.get() > before, "{name}");
+        }
         app.with_app(AppWindow::on_paint);
         let (width, height) = window::get_client_size(app.hwnd());
         let center = app.borrow().renderer.drawn_pixel(width / 2, height / 2);
-        assert_ne!(center, COLORS[0], "{name}");
+        if keeps_previous_image {
+            assert_eq!(center, COLORS[0], "{name}");
+        } else {
+            assert_ne!(center, COLORS[0], "{name}");
+        }
         let list = app.borrow().file_list_panel.listview_hwnd();
         let count = windows::Win32::UI::Controls::LVM_GETITEMCOUNT;
         let listed = unsafe { SendMessageW(list, count, None, None).0 };

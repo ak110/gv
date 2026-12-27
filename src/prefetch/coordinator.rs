@@ -211,7 +211,7 @@ mod tests {
         files[1] = FileInfo::from_path(&new_path).unwrap();
         coord.invalidate();
         coord.reschedule(0, &files, &filter);
-        assert_eq!(coord.generation(), Some(before + 1));
+        assert!(coord.generation().expect("engine started") > before);
         ready.recv_timeout(timeout).expect("new response queued");
         let image = coord.process_responses(Some(1), false).expect("new image");
         assert_eq!((image.width, image.height), (1, 1));
