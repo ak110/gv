@@ -20,6 +20,8 @@ const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// ureqの既定上限（10MB）を超えた配布物でも更新でき、異常な応答でディスクを埋めない値にする。 (pyfltr: allow-comment)
 const DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
+/// 公開済みの古い版が新しい実行ファイルを起動する時の公開契約。 (pyfltr: allow-comment)
+/// `--pid`・`--target`・`--work-dir`・`--extra`を含め、将来の版でも互換性を保つ。 (pyfltr: allow-comment)
 pub const APPLY_UPDATE_ARG: &str = "--apply-update";
 
 const WAIT_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -27,8 +29,11 @@ const RENAME_RETRY_COUNT: usize = 10;
 const RENAME_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 const NEXT_ACTION_RETRY: &str = "他のぐらびゅや関連ファイルを閉じ、保存先の権限と空き容量を確認してからもう一度更新してください";
+const NEXT_ACTION_CLOSE_OTHERS: &str =
+    "実行中の他のぐらびゅをすべて閉じてから、もう一度更新してください";
 const NEXT_ACTION_RESTORE_OLD: &str =
     "ぐらびゅ.exe.oldを削除せず、ぐらびゅを終了してからぐらびゅ.exeへ名前を戻してください";
+const NEXT_ACTION_RESTORE_EXTRA: &str = "付属ファイルの.gv_update_bakを削除せず、使用中のアプリを閉じてから元のファイル名へ戻してください（実行ファイルも必要に応じてぐらびゅ.exe.oldから戻してください）";
 const NEXT_ACTION_START_MANUALLY: &str =
     "更新ファイルの配置は完了しています。ぐらびゅ.exeを手動で起動してください";
 
@@ -248,6 +253,7 @@ fn launch_updater_exe(
     pid: u32,
 ) -> Result<()> {
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
 
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let args = build_apply_update_args(pid, target_exe, work_dir, extra_files);
@@ -256,6 +262,9 @@ fn launch_updater_exe(
         .arg(APPLY_UPDATE_ARG)
         .args(&args)
         .current_dir(work_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .creation_flags(CREATE_BREAKAWAY_FROM_JOB);
 
     if command.spawn().is_err() {
@@ -274,6 +283,7 @@ struct ApplyUpdateArgs {
     target_exe: PathBuf,
     work_dir: PathBuf,
     extra_names: Vec<OsString>,
+    no_ui: bool,
 }
 
 fn parse_apply_update_args(args: &[OsString], staged_exe: PathBuf) -> Result<ApplyUpdateArgs> {
@@ -281,10 +291,16 @@ fn parse_apply_update_args(args: &[OsString], staged_exe: PathBuf) -> Result<App
     let mut target_exe: Option<PathBuf> = None;
     let mut work_dir: Option<PathBuf> = None;
     let mut extra_names = Vec::new();
+    let mut no_ui = false;
 
     let mut i = 0;
     while i < args.len() {
         let key = args[i].to_str();
+        if key == Some("--no-ui") {
+            no_ui = true;
+            i += 1;
+            continue;
+        }
         let next = args.get(i + 1);
         match (key, next) {
             (Some("--pid"), Some(val)) => {
@@ -314,6 +330,7 @@ fn parse_apply_update_args(args: &[OsString], staged_exe: PathBuf) -> Result<App
         target_exe: target_exe.context("--target が指定されていません")?,
         work_dir: work_dir.context("--work-dir が指定されていません")?,
         extra_names,
+        no_ui,
     })
 }
 
@@ -351,6 +368,7 @@ struct UpdateError {
 
 trait UpdateOps {
     fn extra_count(&self) -> usize;
+    fn extra_name(&self, index: usize) -> String;
     fn target_exists(&self) -> bool;
     fn backup_exists(&self) -> bool;
     fn backup_target(&mut self) -> Result<()>;
@@ -366,45 +384,55 @@ trait UpdateOps {
     fn launch_target(&mut self) -> Result<()>;
 }
 
-fn rollback_target(ops: &mut impl UpdateOps, cause: &str) -> UpdateError {
+fn rollback_target(ops: &mut impl UpdateOps, cause: &str) -> (bool, UpdateError) {
     if ops.target_exists()
         && let Err(rm_err) = ops.remove_target()
     {
-        return UpdateError {
-            summary: "更新に失敗し、元の実行ファイルを復元できませんでした".to_string(),
-            next_action: NEXT_ACTION_RESTORE_OLD,
-            detail: format!("{cause} / 中途配置ファイルの削除失敗: {rm_err:#}"),
-        };
+        return (
+            false,
+            UpdateError {
+                summary: "更新に失敗し、元の実行ファイルを復元できませんでした".to_string(),
+                next_action: NEXT_ACTION_RESTORE_OLD,
+                detail: format!("{cause} / 中途配置ファイルの削除失敗: {rm_err:#}"),
+            },
+        );
     }
     if let Err(restore_err) = ops.restore_target() {
-        return UpdateError {
-            summary: "更新に失敗し、元の実行ファイルを復元できませんでした".to_string(),
-            next_action: NEXT_ACTION_RESTORE_OLD,
-            detail: format!("{cause} / 復元失敗: {restore_err:#}"),
-        };
+        return (
+            false,
+            UpdateError {
+                summary: "更新に失敗し、元の実行ファイルを復元できませんでした".to_string(),
+                next_action: NEXT_ACTION_RESTORE_OLD,
+                detail: format!("{cause} / 復元失敗: {restore_err:#}"),
+            },
+        );
     }
-    UpdateError {
-        summary: "更新に失敗したため、元のバージョンへ戻しました".to_string(),
-        next_action: NEXT_ACTION_RETRY,
-        detail: cause.to_string(),
-    }
+    (
+        true,
+        UpdateError {
+            summary: "更新に失敗したため、元のバージョンへ戻しました".to_string(),
+            next_action: NEXT_ACTION_RETRY,
+            detail: cause.to_string(),
+        },
+    )
 }
 
 fn rollback_all(
     ops: &mut impl UpdateOps,
     placed_extras: &[(usize, bool)],
+    mut extra_errors: Vec<String>,
     cause: &str,
 ) -> UpdateError {
-    let mut extra_errors = Vec::new();
     for &(index, had_backup) in placed_extras.iter().rev() {
+        let name = ops.extra_name(index);
         if ops.extra_exists(index)
             && let Err(e) = ops.remove_extra(index)
         {
-            extra_errors.push(format!("付属ファイル[{index}]削除失敗: {e:#}"));
+            extra_errors.push(format!("{name}の削除失敗: {e:#}"));
             continue;
         }
         if had_backup && let Err(e) = ops.restore_extra(index) {
-            extra_errors.push(format!("付属ファイル[{index}]復元失敗: {e:#}"));
+            extra_errors.push(format!("{name}の復元失敗: {e:#}"));
         }
     }
     let detail = if extra_errors.is_empty() {
@@ -412,14 +440,28 @@ fn rollback_all(
     } else {
         format!("{cause} / {}", extra_errors.join(" / "))
     };
-    rollback_target(ops, &detail)
+    let (target_restored, mut err) = rollback_target(ops, &detail);
+    if !extra_errors.is_empty() {
+        err.summary = if target_restored {
+            "更新に失敗し、一部の付属ファイルを元へ戻せませんでした".to_string()
+        } else {
+            "更新に失敗し、元の実行ファイルと一部の付属ファイルを復元できませんでした".to_string()
+        };
+        err.next_action = NEXT_ACTION_RESTORE_EXTRA;
+    }
+    err
 }
 
 fn execute_update_with_ops(ops: &mut impl UpdateOps) -> std::result::Result<(), UpdateError> {
     if ops.backup_exists() {
+        let next_action = if ops.target_exists() {
+            NEXT_ACTION_CLOSE_OTHERS
+        } else {
+            NEXT_ACTION_RESTORE_OLD
+        };
         return Err(UpdateError {
             summary: "退避ファイル（.exe.old）が残っているため更新を停止しました".to_string(),
-            next_action: NEXT_ACTION_RESTORE_OLD,
+            next_action,
             detail: "前回の更新で残った退避ファイルが存在します".to_string(),
         });
     }
@@ -433,10 +475,11 @@ fn execute_update_with_ops(ops: &mut impl UpdateOps) -> std::result::Result<(), 
     }
 
     if let Err(e) = ops.install_target() {
-        return Err(rollback_target(
+        let (_, err) = rollback_target(
             ops,
             &format!("新しい実行ファイルの配置に失敗しました: {e:#}"),
-        ));
+        );
+        return Err(err);
     }
 
     let mut placed_extras: Vec<(usize, bool)> = Vec::new();
@@ -446,20 +489,31 @@ fn execute_update_with_ops(ops: &mut impl UpdateOps) -> std::result::Result<(), 
             return Err(rollback_all(
                 ops,
                 &placed_extras,
+                Vec::new(),
                 &format!("付属ファイルの退避に失敗しました: {e:#}"),
             ));
         }
         if let Err(e) = ops.install_extra(index) {
-            if ops.extra_exists(index) {
-                let _ = ops.remove_extra(index);
+            let name = ops.extra_name(index);
+            let mut extra_errors = Vec::new();
+            let mut removed_ok = true;
+            if ops.extra_exists(index)
+                && let Err(rm_err) = ops.remove_extra(index)
+            {
+                extra_errors.push(format!("{name}の削除失敗: {rm_err:#}"));
+                removed_ok = false;
             }
-            if had_backup {
-                let _ = ops.restore_extra(index);
+            if removed_ok
+                && had_backup
+                && let Err(rest_err) = ops.restore_extra(index)
+            {
+                extra_errors.push(format!("{name}の復元失敗: {rest_err:#}"));
             }
             return Err(rollback_all(
                 ops,
                 &placed_extras,
-                &format!("付属ファイルの配置に失敗しました: {e:#}"),
+                extra_errors,
+                &format!("付属ファイル（{name}）の配置に失敗しました: {e:#}"),
             ));
         }
         placed_extras.push((index, had_backup));
@@ -486,6 +540,7 @@ struct FsUpdateOps<L> {
     staged_exe: PathBuf,
     target_exe: PathBuf,
     old_exe: PathBuf,
+    old_exe_lock: Option<std::fs::File>,
     extras: Vec<(PathBuf, PathBuf, PathBuf)>,
     launch: L,
 }
@@ -516,6 +571,7 @@ where
             staged_exe: args.staged_exe.clone(),
             target_exe: args.target_exe.clone(),
             old_exe,
+            old_exe_lock: None,
             extras,
             launch,
         })
@@ -530,6 +586,13 @@ where
         self.extras.len()
     }
 
+    fn extra_name(&self, index: usize) -> String {
+        self.extras[index].1.file_name().map_or_else(
+            || format!("extra[{index}]"),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    }
+
     fn target_exists(&self) -> bool {
         self.target_exe.exists()
     }
@@ -539,10 +602,20 @@ where
     }
 
     fn backup_target(&mut self) -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
         let mut last_err = None;
         for attempt in 0..RENAME_RETRY_COUNT {
             match std::fs::rename(&self.target_exe, &self.old_exe) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    self.old_exe_lock = std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(FILE_SHARE_READ.0)
+                        .open(&self.old_exe)
+                        .ok();
+                    return Ok(());
+                }
                 Err(e) => {
                     last_err = Some(e);
                     if attempt + 1 < RENAME_RETRY_COUNT {
@@ -566,6 +639,7 @@ where
     }
 
     fn restore_target(&mut self) -> Result<()> {
+        self.old_exe_lock = None;
         std::fs::rename(&self.old_exe, &self.target_exe).context("元の実行ファイルの復元失敗")
     }
 
@@ -604,28 +678,114 @@ where
     }
 
     fn launch_target(&mut self) -> Result<()> {
+        self.old_exe_lock = None;
         (self.launch)(&self.target_exe)
     }
 }
 
 fn spawn_installed_exe(target_exe: &Path) -> Result<()> {
-    std::process::Command::new(target_exe)
-        .current_dir(std::env::temp_dir())
-        .spawn()
-        .map(|_| ())
-        .with_context(|| format!("起動失敗: {}", target_exe.display()))
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows::Win32::System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB as WIN_CREATE_BREAKAWAY_FROM_JOB, CreateProcessW,
+        PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    let app_wide: Vec<u16> = target_exe
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dir_wide: Vec<u16> = std::env::temp_dir()
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let make_cmd_wide = || -> Vec<u16> {
+        std::iter::once(u16::from(b'"'))
+            .chain(target_exe.as_os_str().encode_wide())
+            .chain([u16::from(b'"'), 0])
+            .collect()
+    };
+
+    let mut cmd_wide = make_cmd_wide();
+    let mut startup = STARTUPINFOW {
+        cb: u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(0),
+        ..Default::default()
+    };
+    let mut proc_info = PROCESS_INFORMATION::default();
+
+    // SAFETY: NUL 終端 UTF-16 バッファは呼び出し中生存し、bInheritHandles=false で親ハンドルを継承しない。
+    let created = unsafe {
+        CreateProcessW(
+            PCWSTR(app_wide.as_ptr()),
+            Some(PWSTR(cmd_wide.as_mut_ptr())),
+            None,
+            None,
+            false,
+            WIN_CREATE_BREAKAWAY_FROM_JOB,
+            None,
+            PCWSTR(dir_wide.as_ptr()),
+            &raw const startup,
+            &raw mut proc_info,
+        )
+        .or_else(|_| {
+            cmd_wide = make_cmd_wide();
+            startup = STARTUPINFOW {
+                cb: u32::try_from(std::mem::size_of::<STARTUPINFOW>()).unwrap_or(0),
+                ..Default::default()
+            };
+            proc_info = PROCESS_INFORMATION::default();
+            CreateProcessW(
+                PCWSTR(app_wide.as_ptr()),
+                Some(PWSTR(cmd_wide.as_mut_ptr())),
+                None,
+                None,
+                false,
+                PROCESS_CREATION_FLAGS(0),
+                None,
+                PCWSTR(dir_wide.as_ptr()),
+                &raw const startup,
+                &raw mut proc_info,
+            )
+        })
+    };
+    created.with_context(|| format!("起動失敗: {}", target_exe.display()))?;
+    // SAFETY: CreateProcessW が成功した直後に得た有効なプロセス・スレッドハンドルであり、ここで1回だけ解放する。
+    unsafe {
+        let _ = CloseHandle(proc_info.hThread);
+        let _ = CloseHandle(proc_info.hProcess);
+    }
+    Ok(())
+}
+
+fn report_update_error(no_ui: bool, summary: &str, next_action: &str, detail: &str) {
+    if no_ui {
+        eprintln!(
+            "{}",
+            crate::util::format_error_box_text(summary, next_action, Some(detail))
+        );
+    } else {
+        crate::util::show_error_box(
+            HWND::default(),
+            "ぐらびゅ 更新エラー",
+            summary,
+            next_action,
+            Some(detail),
+        );
+    }
 }
 
 pub fn run_apply_update_from_args(args: &[OsString]) -> i32 {
+    let no_ui = args.iter().any(|a| a == "--no-ui");
     let staged_exe = match crate::paths::exe_path() {
         Ok(path) => path,
         Err(e) => {
-            crate::util::show_error_box(
-                HWND::default(),
-                "ぐらびゅ 更新エラー",
+            report_update_error(
+                no_ui,
                 "更新用実行ファイルのパスを取得できませんでした",
                 NEXT_ACTION_RETRY,
-                Some(&format!("{e:#}")),
+                &format!("{e:#}"),
             );
             return 1;
         }
@@ -633,47 +793,38 @@ pub fn run_apply_update_from_args(args: &[OsString]) -> i32 {
     let parsed = match parse_apply_update_args(args, staged_exe) {
         Ok(parsed) => parsed,
         Err(e) => {
-            crate::util::show_error_box(
-                HWND::default(),
-                "ぐらびゅ 更新エラー",
+            report_update_error(
+                no_ui,
                 "更新引数の解釈に失敗しました",
                 NEXT_ACTION_RETRY,
-                Some(&format!("{e:#}")),
+                &format!("{e:#}"),
             );
             return 1;
         }
     };
     if let Err(e) = wait_for_process_exit(parsed.pid, WAIT_EXIT_TIMEOUT) {
-        crate::util::show_error_box(
-            HWND::default(),
-            "ぐらびゅ 更新エラー",
+        report_update_error(
+            parsed.no_ui,
             "元のぐらびゅの終了を確認できませんでした",
             NEXT_ACTION_RETRY,
-            Some(&format!("{e:#}")),
+            &format!("{e:#}"),
         );
         return 1;
     }
     let mut ops = match FsUpdateOps::new(&parsed, spawn_installed_exe) {
         Ok(ops) => ops,
         Err(e) => {
-            crate::util::show_error_box(
-                HWND::default(),
-                "ぐらびゅ 更新エラー",
+            report_update_error(
+                parsed.no_ui,
                 "更新先の初期化に失敗しました",
                 NEXT_ACTION_RETRY,
-                Some(&format!("{e:#}")),
+                &format!("{e:#}"),
             );
             return 1;
         }
     };
     if let Err(err) = execute_update_with_ops(&mut ops) {
-        crate::util::show_error_box(
-            HWND::default(),
-            "ぐらびゅ 更新エラー",
-            &err.summary,
-            err.next_action,
-            Some(&err.detail),
-        );
+        report_update_error(parsed.no_ui, &err.summary, err.next_action, &err.detail);
         return 1;
     }
     0
@@ -807,6 +958,7 @@ mod tests {
             target_exe: target.clone(),
             work_dir: work,
             extra_names: vec![OsString::from("ぐらびゅ.default.toml")],
+            no_ui: true,
         };
         let mut launched = None;
         let mut ops = FsUpdateOps::new(&args, |p| {
@@ -848,6 +1000,7 @@ mod tests {
             target_exe: target.clone(),
             work_dir: work,
             extra_names: vec![OsString::from("first.toml"), OsString::from("second.toml")],
+            no_ui: true,
         };
         let mut launched = false;
         let mut ops = FsUpdateOps::new(&args, |_| {
@@ -899,6 +1052,7 @@ mod tests {
             target_exe: target.clone(),
             work_dir: work,
             extra_names: vec![OsString::from("locked.toml")],
+            no_ui: true,
         };
         let mut ops = FsUpdateOps::new(&args, |_| Ok(())).unwrap();
         let err = execute_update_with_ops(&mut ops).unwrap_err();
@@ -923,6 +1077,162 @@ mod tests {
         let pid = child.id();
         wait_for_process_exit(pid, Duration::from_secs(10)).unwrap();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn apply_update_args_contract_matches_frozen_literals() {
+        assert_eq!(APPLY_UPDATE_ARG, "--apply-update");
+        let built = build_apply_update_args(
+            42,
+            Path::new(r"C:\app\ぐらびゅ.exe"),
+            Path::new(r"C:\tmp\work"),
+            &[PathBuf::from(r"C:\tmp\work\ぐらびゅ.default.toml")],
+        );
+        let expected: Vec<OsString> = [
+            "--pid",
+            "42",
+            "--target",
+            r"C:\app\ぐらびゅ.exe",
+            "--work-dir",
+            r"C:\tmp\work",
+            "--extra",
+            "ぐらびゅ.default.toml",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(built, expected);
+        let parsed =
+            parse_apply_update_args(&expected, PathBuf::from(r"C:\tmp\work\update.exe")).unwrap();
+        assert_eq!(parsed.pid, 42);
+        assert_eq!(parsed.target_exe, Path::new(r"C:\app\ぐらびゅ.exe"));
+        assert_eq!(parsed.work_dir, Path::new(r"C:\tmp\work"));
+        assert_eq!(
+            parsed.extra_names,
+            vec![OsString::from("ぐらびゅ.default.toml")]
+        );
+    }
+
+    #[test]
+    fn backup_target_locks_old_exe_against_concurrent_cleanup() {
+        let base = crate::test_helpers::TempDir::new("fs_update_old_lock");
+        let install = base.join("install");
+        let work = base.join("work");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let target = install.join("ぐらびゅ.exe");
+        let staged = work.join("update.exe");
+        std::fs::write(&target, b"OLD_EXE").unwrap();
+        std::fs::write(&staged, b"NEW_EXE").unwrap();
+
+        let args = ApplyUpdateArgs {
+            pid: u32::MAX,
+            staged_exe: staged,
+            target_exe: target.clone(),
+            work_dir: work,
+            extra_names: Vec::new(),
+            no_ui: true,
+        };
+        let mut ops = FsUpdateOps::new(&args, |_| Ok(())).unwrap();
+        ops.backup_target().unwrap();
+        cleanup_old_exe_at(&target);
+        assert!(target.with_extension("exe.old").exists());
+        ops.restore_target().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"OLD_EXE");
+    }
+
+    #[test]
+    fn extra_rollback_failure_reports_failed_file_and_bak_recovery() {
+        struct FailingRollbackOps {
+            fail_remove_extra: Option<usize>,
+            fail_restore_extra: Option<usize>,
+            target_exists: bool,
+            extra_exists: [bool; 2],
+        }
+        impl UpdateOps for FailingRollbackOps {
+            fn extra_count(&self) -> usize {
+                2
+            }
+            fn extra_name(&self, index: usize) -> String {
+                format!("extra_{index}.toml")
+            }
+            fn target_exists(&self) -> bool {
+                self.target_exists
+            }
+            fn backup_exists(&self) -> bool {
+                false
+            }
+            fn backup_target(&mut self) -> Result<()> {
+                self.target_exists = false;
+                Ok(())
+            }
+            fn install_target(&mut self) -> Result<()> {
+                self.target_exists = true;
+                Ok(())
+            }
+            fn remove_target(&mut self) -> Result<()> {
+                self.target_exists = false;
+                Ok(())
+            }
+            fn restore_target(&mut self) -> Result<()> {
+                self.target_exists = true;
+                Ok(())
+            }
+            fn extra_exists(&self, index: usize) -> bool {
+                self.extra_exists[index]
+            }
+            fn backup_extra(&mut self, index: usize) -> Result<()> {
+                self.extra_exists[index] = false;
+                Ok(())
+            }
+            fn install_extra(&mut self, index: usize) -> Result<()> {
+                self.extra_exists[index] = true;
+                if index == 1 {
+                    anyhow::bail!("disk full")
+                }
+                Ok(())
+            }
+            fn remove_extra(&mut self, index: usize) -> Result<()> {
+                if self.fail_remove_extra == Some(index) {
+                    anyhow::bail!("remove denied")
+                }
+                self.extra_exists[index] = false;
+                Ok(())
+            }
+            fn restore_extra(&mut self, index: usize) -> Result<()> {
+                if self.fail_restore_extra == Some(index) {
+                    anyhow::bail!("restore denied")
+                }
+                self.extra_exists[index] = true;
+                Ok(())
+            }
+            fn remove_extra_backup(&mut self, _index: usize) {}
+            fn launch_target(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        for (fail_remove, fail_restore, expected_name) in [
+            (Some(1), None, "extra_1.toml"),
+            (None, Some(1), "extra_1.toml"),
+            (Some(0), None, "extra_0.toml"),
+            (None, Some(0), "extra_0.toml"),
+        ] {
+            let mut ops = FailingRollbackOps {
+                fail_remove_extra: fail_remove,
+                fail_restore_extra: fail_restore,
+                target_exists: true,
+                extra_exists: [true, true],
+            };
+            let err = execute_update_with_ops(&mut ops).unwrap_err();
+            assert!(
+                err.summary
+                    .contains("一部の付属ファイルを元へ戻せませんでした"),
+                "{err:?}"
+            );
+            assert!(err.next_action.contains(".gv_update_bak"), "{err:?}");
+            assert!(err.detail.contains(expected_name), "{err:?}");
+        }
     }
 }
 

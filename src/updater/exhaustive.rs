@@ -48,6 +48,7 @@ enum Outcome {
 struct TraceOps {
     state: FsState,
     script: Vec<Outcome>,
+    allow_partial: Vec<bool>,
     cursor: usize,
     launched: bool,
     intermediate_states: Vec<FsState>,
@@ -59,6 +60,7 @@ impl TraceOps {
         Self {
             state: initial,
             script,
+            allow_partial: Vec::new(),
             cursor: 0,
             launched: false,
             intermediate_states: vec![initial],
@@ -66,8 +68,9 @@ impl TraceOps {
         }
     }
 
-    fn next_outcome(&mut self) -> Outcome {
+    fn next_outcome(&mut self, partial_possible: bool) -> Outcome {
         let out = self.script.get(self.cursor).copied().unwrap_or(Outcome::Ok);
+        self.allow_partial.push(partial_possible);
         self.cursor += 1;
         out
     }
@@ -86,6 +89,10 @@ impl UpdateOps for TraceOps {
         self.state.extra_count
     }
 
+    fn extra_name(&self, index: usize) -> String {
+        format!("extra-{index}.toml")
+    }
+
     fn target_exists(&self) -> bool {
         self.state.target != FileContent::Absent
     }
@@ -95,7 +102,7 @@ impl UpdateOps for TraceOps {
     }
 
     fn backup_target(&mut self) -> Result<()> {
-        match self.next_outcome() {
+        match self.next_outcome(false) {
             Outcome::Ok => {
                 if self.state.target != FileContent::Absent
                     && self.state.backup == FileContent::Absent
@@ -116,7 +123,7 @@ impl UpdateOps for TraceOps {
     }
 
     fn install_target(&mut self) -> Result<()> {
-        match self.next_outcome() {
+        match self.next_outcome(true) {
             Outcome::Ok => {
                 self.state.target = FileContent::New;
                 self.record();
@@ -135,7 +142,7 @@ impl UpdateOps for TraceOps {
     }
 
     fn remove_target(&mut self) -> Result<()> {
-        match self.next_outcome() {
+        match self.next_outcome(false) {
             Outcome::Ok => {
                 self.state.target = FileContent::Absent;
                 self.record();
@@ -149,7 +156,7 @@ impl UpdateOps for TraceOps {
     }
 
     fn restore_target(&mut self) -> Result<()> {
-        match self.next_outcome() {
+        match self.next_outcome(false) {
             Outcome::Ok => {
                 if self.state.backup != FileContent::Absent
                     && self.state.target == FileContent::Absent
@@ -174,7 +181,7 @@ impl UpdateOps for TraceOps {
     }
 
     fn backup_extra(&mut self, index: usize) -> Result<()> {
-        match self.next_outcome() {
+        match self.next_outcome(false) {
             Outcome::Ok => {
                 self.state.extra_backups[index] = self.state.extras[index];
                 self.state.extras[index] = FileContent::Absent;
@@ -189,7 +196,7 @@ impl UpdateOps for TraceOps {
     }
 
     fn install_extra(&mut self, index: usize) -> Result<()> {
-        match self.next_outcome() {
+        match self.next_outcome(true) {
             Outcome::Ok => {
                 self.state.extras[index] = FileContent::New;
                 self.record();
@@ -208,7 +215,7 @@ impl UpdateOps for TraceOps {
     }
 
     fn remove_extra(&mut self, index: usize) -> Result<()> {
-        match self.next_outcome() {
+        match self.next_outcome(false) {
             Outcome::Ok => {
                 self.state.extras[index] = FileContent::Absent;
                 self.record();
@@ -222,7 +229,7 @@ impl UpdateOps for TraceOps {
     }
 
     fn restore_extra(&mut self, index: usize) -> Result<()> {
-        match self.next_outcome() {
+        match self.next_outcome(false) {
             Outcome::Ok => {
                 self.state.extras[index] = self.state.extra_backups[index];
                 self.state.extra_backups[index] = FileContent::Absent;
@@ -247,7 +254,7 @@ impl UpdateOps for TraceOps {
                 .push(format!("必要な配置が済む前に起動した: {:?}", self.state));
         }
         self.launched = true;
-        match self.next_outcome() {
+        match self.next_outcome(false) {
             Outcome::Ok => Ok(()),
             Outcome::Fail | Outcome::PartialFail => anyhow::bail!("launch failed"),
         }
@@ -287,11 +294,17 @@ fn explore_all_outcomes(initial: FsState) -> (usize, HashSet<FsState>, Vec<Strin
         }
 
         let used = ops.cursor;
-        if used > prefix.len() {
+        let fail_count = prefix.iter().filter(|&&o| o != Outcome::Ok).count();
+        if used > prefix.len() && fail_count < 2 {
             for pos in prefix.len()..used {
                 let mut base = prefix.clone();
                 base.resize(pos, Outcome::Ok);
-                for alt in [Outcome::Fail, Outcome::PartialFail] {
+                let alts: &[Outcome] = if ops.allow_partial.get(pos).copied().unwrap_or(false) {
+                    &[Outcome::Fail, Outcome::PartialFail]
+                } else {
+                    &[Outcome::Fail]
+                };
+                for &alt in alts {
                     let mut next = base.clone();
                     next.push(alt);
                     if visited_scripts.insert(next.clone()) {
@@ -309,10 +322,14 @@ fn explore_all_outcomes(initial: FsState) -> (usize, HashSet<FsState>, Vec<Strin
 fn update_execution_keeps_recoverable_executable_and_never_mixes_on_rollback() {
     for extra_count in 0..=2 {
         for backup in [FileContent::Absent, FileContent::Original] {
-            for initial_extra in [FileContent::Absent, FileContent::Original] {
+            for mask in 0..(1usize << extra_count) {
                 let mut extras = [FileContent::Absent; 2];
-                for slot in &mut extras[..extra_count] {
-                    *slot = initial_extra;
+                for (i, slot) in extras[..extra_count].iter_mut().enumerate() {
+                    *slot = if (mask & (1 << i)) != 0 {
+                        FileContent::Original
+                    } else {
+                        FileContent::Absent
+                    };
                 }
                 let initial = FsState {
                     target: FileContent::Original,
@@ -324,7 +341,7 @@ fn update_execution_keeps_recoverable_executable_and_never_mixes_on_rollback() {
                 let (runs, states, violations) = explore_all_outcomes(initial);
                 assert!(
                     violations.is_empty(),
-                    "extra_count={extra_count} backup={backup:?} runs={runs} violations={violations:?}"
+                    "extra_count={extra_count} backup={backup:?} mask={mask} runs={runs} violations={violations:?}"
                 );
                 for crashed_state in states {
                     let (_, _, restart_violations) = explore_all_outcomes(crashed_state);

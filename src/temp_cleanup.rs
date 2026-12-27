@@ -94,7 +94,7 @@ fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool) {
     }
 }
 
-/// 更新の作業フォルダは、作成したgvの終了後も更新用バッチがカレントディレクトリとして使う。 (pyfltr: allow-comment)
+/// 更新の作業フォルダは、作成したgvの終了後も更新用の新しい実行ファイル（旧版では更新用バッチ）がカレントディレクトリとして使う。 (pyfltr: allow-comment)
 /// カレントディレクトリとして使われているフォルダは名前を変えられないため、名前を変えられた時だけ使われていないとみなして削除する。 (pyfltr: allow-comment)
 /// 名前を変えた後はほかのgvから同じフォルダとして見えないため、削除の途中で別のプロセスが使い始めることもない。 (pyfltr: allow-comment)
 fn remove_unused_update_dir(path: &Path) {
@@ -265,7 +265,7 @@ mod tests {
         let work = root.join(format!("gv_update_{}_0", u32::MAX));
         std::fs::create_dir(&work).unwrap();
         std::fs::write(work.join("update.bat"), b"in use").unwrap();
-        // 更新用バッチのpause中と同じく、終了したgvが作った作業フォルダをcmd.exeがカレントディレクトリとして使う。 (pyfltr: allow-comment)
+        // 更新用の新しい実行ファイルが作業フォルダをカレントディレクトリとして使う状況と同じく、終了したgvが作った作業フォルダを別プロセスが保持する。 (pyfltr: allow-comment)
         // 子プロセスを作らない内部コマンドだけで待たせるため、標準入力を開いたままの対話モードで止める。 (pyfltr: allow-comment)
         let mut batch = std::process::Command::new("cmd.exe")
             .arg("/q")

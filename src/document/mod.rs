@@ -146,11 +146,37 @@ impl BookmarkSelection {
         }
     }
 
+    fn has_existing_file_target(&self) -> bool {
+        for source in &self.candidates {
+            match source {
+                FileSource::File(path) => {
+                    if path.exists() {
+                        return true;
+                    }
+                }
+                FileSource::ArchiveEntry { archive: path, .. }
+                | FileSource::PdfPage { pdf_path: path, .. }
+                | FileSource::PendingContainer {
+                    container_path: path,
+                } => {
+                    if path.exists() {
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn preferred_containers(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for source in &self.candidates {
             match source {
-                FileSource::File(_) => break,
+                FileSource::File(path) => {
+                    if path.exists() {
+                        break;
+                    }
+                }
                 FileSource::ArchiveEntry { archive: path, .. }
                 | FileSource::PdfPage { pdf_path: path, .. }
                 | FileSource::PendingContainer {
@@ -184,9 +210,19 @@ impl BookmarkSelection {
                 FileSource::PendingContainer { container_path } => files.iter().position(|f| {
                     f.source.bookmark_container_key().as_ref() == Some(container_path)
                 }),
-                _ => files
+                FileSource::ArchiveEntry { archive: path, .. }
+                | FileSource::PdfPage { pdf_path: path, .. } => files
                     .iter()
-                    .position(|f| FileList::source_matches(&f.source, source)),
+                    .position(|f| FileList::source_matches(&f.source, source))
+                    .or_else(|| {
+                        files.iter().position(|f| {
+                            matches!(
+                                &f.source,
+                                FileSource::PendingContainer { container_path }
+                                    if container_path == path
+                            )
+                        })
+                    }),
             }
         });
         if let Some(index) = target {
@@ -201,6 +237,7 @@ type ExpandFn = Arc<dyn Fn(&Path) -> ContainerResult + Send + Sync>;
 
 struct SharedQueueState {
     closed: bool,
+    all_done_sent: bool,
     bg_queue: VecDeque<PathBuf>,
     priority_target: Option<PathBuf>,
     in_flight: HashSet<PathBuf>,
@@ -219,6 +256,7 @@ impl SharedExpansionQueue {
         Self {
             state: Mutex::new(SharedQueueState {
                 closed: false,
+                all_done_sent: false,
                 bg_queue: paths.into(),
                 priority_target: priority,
                 in_flight: HashSet::new(),
@@ -368,6 +406,25 @@ impl ExpansionJob {
     }
 }
 
+fn send_all_done_if_finished(
+    state: &mut SharedQueueState,
+    tx: &Sender<ContainerExpandEvent>,
+    generation: u64,
+) -> bool {
+    if !state.closed
+        && !state.all_done_sent
+        && state.bg_queue.is_empty()
+        && state.priority_target.is_none()
+        && state.in_flight.is_empty()
+    {
+        state.all_done_sent = true;
+        let _ = tx.send(ContainerExpandEvent::AllDone { generation });
+        true
+    } else {
+        false
+    }
+}
+
 fn finish_expanded(
     queue: &SharedExpansionQueue,
     tx: &Sender<ContainerExpandEvent>,
@@ -376,30 +433,24 @@ fn finish_expanded(
     path: PathBuf,
     result: ContainerResult,
 ) {
-    let (send_result, all_done) = {
+    let notified = {
         let mut state = queue.state.lock().expect("expansion queue lock poisoned");
         state.in_flight.remove(&path);
         state.completed.insert(path.clone());
         let send_result = !state.closed;
-        let all_done = send_result
-            && state.bg_queue.is_empty()
-            && state.priority_target.is_none()
-            && state.in_flight.is_empty();
+        if send_result {
+            let _ = tx.send(ContainerExpandEvent::Expanded {
+                container_path: path,
+                result,
+                generation,
+            });
+            send_all_done_if_finished(&mut state, tx, generation);
+        }
         queue.cvar.notify_all();
-        (send_result, all_done)
+        send_result
     };
-    if send_result {
-        let _ = tx.send(ContainerExpandEvent::Expanded {
-            container_path: path,
-            result,
-            generation,
-        });
-        if all_done {
-            let _ = tx.send(ContainerExpandEvent::AllDone { generation });
-        }
-        if let Some(notify) = ui_notify {
-            notify();
-        }
+    if notified && let Some(notify) = ui_notify {
+        notify();
     }
 }
 
@@ -417,7 +468,7 @@ fn spawn_bg_worker(
                 eprintln!("背景展開スレッドの I/O 優先度設定に失敗: {e}");
             }
             loop {
-                let next = {
+                let (next, sent_done) = {
                     let mut state = queue.state.lock().expect("expansion queue lock poisoned");
                     loop {
                         if state.closed {
@@ -435,7 +486,7 @@ fn spawn_bg_worker(
                             }
                         }
                         if chosen.is_some() {
-                            break chosen;
+                            break (chosen, false);
                         }
                         if !state.in_flight.is_empty() || state.priority_target.is_some() {
                             state = queue
@@ -445,13 +496,13 @@ fn spawn_bg_worker(
                             continue;
                         }
                         state.bg_running = false;
+                        let sent = send_all_done_if_finished(&mut state, &tx, generation);
                         queue.cvar.notify_all();
-                        break None;
+                        break (None, sent);
                     }
                 };
                 let Some(path) = next else {
-                    let _ = tx.send(ContainerExpandEvent::AllDone { generation });
-                    if let Some(notify) = &ui_notify {
+                    if sent_done && let Some(notify) = &ui_notify {
                         notify();
                     }
                     break;
@@ -473,7 +524,7 @@ fn spawn_priority_worker(
         .name("priority-expansion".to_string())
         .spawn(move || {
             loop {
-                let next = {
+                let (next, sent_done) = {
                     let mut state = queue.state.lock().expect("expansion queue lock poisoned");
                     loop {
                         if state.closed {
@@ -486,8 +537,9 @@ fn spawn_priority_worker(
                             {
                                 state.bg_queue.retain(|p| p != &path);
                                 state.in_flight.insert(path.clone());
-                                break Some(path);
+                                break (Some(path), false);
                             }
+                            queue.cvar.notify_all();
                             continue;
                         }
                         if !state.bg_running
@@ -495,8 +547,9 @@ fn spawn_priority_worker(
                             && state.in_flight.is_empty()
                         {
                             state.priority_running = false;
+                            let sent = send_all_done_if_finished(&mut state, &tx, generation);
                             queue.cvar.notify_all();
-                            break None;
+                            break (None, sent);
                         }
                         state = queue
                             .cvar
@@ -505,6 +558,9 @@ fn spawn_priority_worker(
                     }
                 };
                 let Some(path) = next else {
+                    if sent_done && let Some(notify) = &ui_notify {
+                        notify();
+                    }
                     break;
                 };
                 let result = expand_fn(&path);
@@ -692,7 +748,7 @@ impl Document {
 
     pub fn open_containers(&mut self, paths: &[PathBuf]) -> Result<()> {
         let mut prepared = PreparedOpen::new(true);
-        self.prepare_containers(paths, &[], &mut prepared);
+        self.prepare_containers(paths, &[], false, &mut prepared);
         self.commit_open(
             prepared,
             "コンテナ内に画像ファイルが存在しない",
@@ -798,12 +854,15 @@ impl Document {
             .as_ref()
             .map(BookmarkSelection::preferred_containers)
             .unwrap_or_default();
+        let skip_sync = single_selection
+            .as_ref()
+            .is_some_and(BookmarkSelection::has_existing_file_target);
 
         sort_paths_natural(&mut toplevel_containers);
         let mut containers: Vec<PathBuf> = toplevel_containers;
         containers.extend(folder_containers);
 
-        self.prepare_containers(&containers, &preferred, &mut prepared);
+        self.prepare_containers(&containers, &preferred, skip_sync, &mut prepared);
         self.commit_open(
             prepared,
             "画像ファイルが存在しない",
@@ -867,6 +926,7 @@ impl Document {
         &self,
         paths: &[PathBuf],
         preferred: &[PathBuf],
+        skip_sync_if_openable: bool,
         prepared: &mut PreparedOpen,
     ) {
         if paths.is_empty() {
@@ -875,6 +935,13 @@ impl Document {
 
         let mut tried: HashSet<PathBuf> = HashSet::new();
         let mut expanded_any = false;
+
+        if skip_sync_if_openable && prepared.has_openable_image() {
+            for path in paths {
+                prepared.push_pending_container(path.clone());
+            }
+            return;
+        }
 
         for path in preferred {
             if !paths.contains(path) || !tried.insert(path.clone()) {
@@ -1475,7 +1542,8 @@ impl Document {
         prepared.files = files;
         if has_containers {
             let preferred = selection.preferred_containers();
-            self.prepare_containers(&container_paths, &preferred, &mut prepared);
+            let skip_sync = selection.has_existing_file_target();
+            self.prepare_containers(&container_paths, &preferred, skip_sync, &mut prepared);
         }
 
         self.commit_open(
@@ -1750,12 +1818,15 @@ mod tests {
         crate::bookmark::save_bookmark(&bookmark, &saved.entries, saved.index).unwrap();
 
         doc.open(&bookmark).unwrap();
-        assert_eq!(doc.file_list.len(), 3);
         assert_eq!(doc.current_source(), Some(&saved.entries[index]));
         assert_eq!(doc.current_image().unwrap().width, 1);
+        doc.wait_background_expansion_for_test();
+        assert_eq!(doc.file_list.len(), 3);
 
         doc.open_multiple(&[bookmark, dir.join("image_001.png")])
             .unwrap();
+        assert_eq!(doc.current_source(), Some(&saved.entries[index]));
+        doc.wait_background_expansion_for_test();
         assert_eq!(doc.file_list.len(), 4);
         for source in &saved.entries {
             assert!(doc.file_list.files().iter().any(|f| f.source == *source));
@@ -1956,6 +2027,163 @@ mod tests {
             doc.current_source().and_then(FileSource::file_path),
             Some(paths[1].as_path())
         );
+    }
+
+    #[test]
+    fn bookmark_pointing_to_regular_image_does_not_expand_archives_synchronously() {
+        let dir = setup_test_dir("bookmark_file_target_no_sync_archive", 2);
+        let img0 = Document::canonicalize(&dir.join("image_000.png")).unwrap();
+        let img1 = Document::canonicalize(&dir.join("image_001.png")).unwrap();
+        let arc = dir.join("z_arc.zip");
+        crate::test_helpers::create_test_zip(&arc, &[("inside.png", &create_1x1_white_png())]);
+        let bm = dir.join("mixed.gvbm");
+        crate::bookmark::save_bookmark(
+            &bm,
+            &[
+                FileSource::File(img0.clone()),
+                FileSource::PendingContainer {
+                    container_path: arc.clone(),
+                },
+            ],
+            Some(0),
+        )
+        .unwrap();
+
+        for multiple in [false, true] {
+            let (mut doc, _events) = test_document();
+            let (_release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
+            doc.test_expander = Some(Arc::new(move |path: &Path| {
+                let _ = release_rx.recv();
+                ContainerResult::Error {
+                    path: path.to_path_buf(),
+                    error: "blocked".into(),
+                }
+            }));
+            if multiple {
+                doc.open_multiple(&[bm.clone(), img1.clone()]).unwrap();
+            } else {
+                doc.open(&bm).unwrap();
+            }
+            assert_eq!(
+                doc.current_source().and_then(FileSource::file_path),
+                Some(img0.as_path())
+            );
+            assert!(doc.current_image().is_some());
+            assert!(doc.file_list.has_pending());
+        }
+
+        std::fs::remove_file(&img0).unwrap();
+        let (mut doc, _events) = test_document();
+        doc.open(&bm).unwrap();
+        assert!(matches!(
+            doc.current_source(),
+            Some(FileSource::ArchiveEntry { entry, .. }) if entry == "inside.png"
+        ));
+    }
+
+    #[test]
+    fn bookmark_falls_back_to_next_pending_container_when_saved_entry_missing() {
+        let dir = setup_test_dir("bookmark_missing_entry_next_pending", 0);
+        let white = create_1x1_white_png();
+        let arc1 = dir.join("a_first.zip");
+        let arc2 = dir.join("b_second.zip");
+        crate::test_helpers::create_test_zip(&arc1, &[("other.png", &white)]);
+        crate::test_helpers::create_test_zip(&arc2, &[("target2.png", &white)]);
+        let bm = dir.join("fallback.gvbm");
+        crate::bookmark::save_bookmark(
+            &bm,
+            &[
+                FileSource::ArchiveEntry {
+                    archive: arc1.clone(),
+                    entry: "deleted.png".to_string(),
+                    on_demand: false,
+                    temp_path: None,
+                    entry_index: None,
+                },
+                FileSource::ArchiveEntry {
+                    archive: arc2.clone(),
+                    entry: "target2.png".to_string(),
+                    on_demand: false,
+                    temp_path: None,
+                    entry_index: None,
+                },
+            ],
+            Some(0),
+        )
+        .unwrap();
+
+        let (mut doc, _events) = test_document();
+        let (_release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
+        doc.test_expander = Some(Arc::new(move |path: &Path| {
+            let _ = release_rx.recv();
+            ContainerResult::Error {
+                path: path.to_path_buf(),
+                error: "blocked".into(),
+            }
+        }));
+        doc.open(&bm).unwrap();
+        assert_eq!(
+            doc.current_source(),
+            Some(&FileSource::PendingContainer {
+                container_path: arc2
+            })
+        );
+    }
+
+    #[test]
+    fn bg_and_priority_workers_never_lose_expanded_result_before_all_done() {
+        use std::time::Duration;
+
+        let dir = setup_test_dir("expansion_all_done_order", 0);
+        let paths = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
+        let white = create_1x1_white_png();
+        for (i, path) in paths.iter().enumerate() {
+            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
+        }
+
+        for bg_finishes_first in [true, false] {
+            let (b_started_tx, b_started_rx) = crossbeam_channel::unbounded();
+            let (b_release_tx, b_release_rx) = crossbeam_channel::unbounded();
+            let (c_started_tx, c_started_rx) = crossbeam_channel::unbounded();
+            let (c_release_tx, c_release_rx) = crossbeam_channel::unbounded();
+
+            let (mut doc, _events) = test_document();
+            let archive_manager = Arc::clone(&doc.archive_manager);
+            let b_path = paths[1].clone();
+            let c_path = paths[2].clone();
+            doc.test_expander = Some(Arc::new(move |path: &Path| {
+                if path == b_path {
+                    let _ = b_started_tx.send(());
+                    let _ = b_release_rx.recv_timeout(Duration::from_secs(5));
+                } else if path == c_path {
+                    let _ = c_started_tx.send(());
+                    let _ = c_release_rx.recv_timeout(Duration::from_secs(5));
+                }
+                process_single_container(path, &archive_manager, Document::is_pdf)
+            }));
+
+            doc.open_containers(&paths).unwrap();
+            b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            doc.navigate(Navigation::To(2));
+            c_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+            if bg_finishes_first {
+                b_release_tx.send(()).unwrap();
+                c_release_tx.send(()).unwrap();
+            } else {
+                c_release_tx.send(()).unwrap();
+                b_release_tx.send(()).unwrap();
+            }
+
+            doc.wait_background_expansion_for_test();
+            assert_eq!(
+                doc.file_list.len(),
+                3,
+                "bg_finishes_first={bg_finishes_first}"
+            );
+            assert!(!doc.file_list.has_pending());
+            assert!(doc.current_image().is_some());
+        }
     }
 
     #[test]
