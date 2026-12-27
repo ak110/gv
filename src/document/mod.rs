@@ -9,14 +9,12 @@ const DECODE_FAILED_ACTION: &str =
     "ファイルが壊れていないか確認してください。他の画像へ移動すると表示を続けられます";
 const PARTIAL_OPEN_ACTION: &str = "開けたコンテナの画像は表示を続けられます。開けなかったコンテナはファイルの破損やパスワード保護を確認してください";
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use anyhow::{Context as _, Result};
 use crossbeam_channel::{Receiver, Sender};
-use rayon::prelude::*;
 
 use crate::archive::ArchiveManager;
 use crate::extension_registry::ExtensionRegistry;
@@ -30,7 +28,9 @@ use crate::prefetch::{PrefetchCoordinator, PrefetchEngine};
 use self::container::process_single_container;
 use self::edits::{KeptEdit, KeptEdits};
 use self::types::{ContainerExpandEvent, ContainerResult, ContainerState};
-use self::utils::{build_expansion_pool, collect_folder_files_recursive, sort_paths_natural};
+use self::utils::{
+    collect_folder_files_recursive, set_current_thread_background_io_priority, sort_paths_natural,
+};
 
 pub(crate) struct BookmarkSnapshot {
     pub entries: Vec<FileSource>,
@@ -38,9 +38,46 @@ pub(crate) struct BookmarkSnapshot {
     pub expanded_pending: bool,
 }
 
+type ExpandFn = Arc<dyn Fn(&Path) -> ContainerResult + Send + Sync>;
+
+struct SharedQueueState {
+    closed: bool,
+    bg_queue: VecDeque<PathBuf>,
+    priority_target: Option<PathBuf>,
+    in_flight: HashSet<PathBuf>,
+    completed: HashSet<PathBuf>,
+    bg_running: bool,
+    priority_running: bool,
+}
+
+struct SharedExpansionQueue {
+    state: Mutex<SharedQueueState>,
+    cvar: Condvar,
+}
+
+impl SharedExpansionQueue {
+    fn new(paths: Vec<PathBuf>, priority: Option<PathBuf>) -> Self {
+        Self {
+            state: Mutex::new(SharedQueueState {
+                closed: false,
+                bg_queue: paths.into(),
+                priority_target: priority,
+                in_flight: HashSet::new(),
+                completed: HashSet::new(),
+                bg_running: true,
+                priority_running: false,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+}
+
 struct ActiveExpansion {
     rx: Receiver<ContainerExpandEvent>,
-    cancel: Arc<AtomicBool>,
+    tx: Sender<ContainerExpandEvent>,
+    queue: Arc<SharedExpansionQueue>,
+    expand_fn: ExpandFn,
+    ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -50,19 +87,96 @@ struct ExpansionJob {
 }
 
 impl ExpansionJob {
-    fn start(&mut self, rx: Receiver<ContainerExpandEvent>) -> Arc<AtomicBool> {
-        debug_assert!(self.active.is_none());
-        let cancel = Arc::new(AtomicBool::new(false));
+    fn sync_schedule(
+        &mut self,
+        paths: Vec<PathBuf>,
+        priority: Option<PathBuf>,
+        expand_fn: ExpandFn,
+        ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        if let Some(active) = &self.active {
+            let spawn_priority = {
+                let mut state = active
+                    .queue
+                    .state
+                    .lock()
+                    .expect("expansion queue lock poisoned");
+                if state.closed {
+                    false
+                } else {
+                    state.bg_queue = paths
+                        .into_iter()
+                        .filter(|p| !state.in_flight.contains(p) && !state.completed.contains(p))
+                        .collect();
+                    state.priority_target = priority
+                        .filter(|p| !state.in_flight.contains(p) && !state.completed.contains(p));
+                    let need_priority = state.priority_target.is_some() && !state.priority_running;
+                    if need_priority {
+                        state.priority_running = true;
+                    }
+                    active.queue.cvar.notify_all();
+                    need_priority
+                }
+            };
+            if spawn_priority {
+                spawn_priority_worker(
+                    Arc::clone(&active.queue),
+                    active.tx.clone(),
+                    Arc::clone(&active.expand_fn),
+                    active.ui_notify.clone(),
+                    self.generation,
+                );
+            }
+            return;
+        }
+
+        if paths.is_empty() && priority.is_none() {
+            return;
+        }
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let queue = Arc::new(SharedExpansionQueue::new(paths, priority));
+        let spawn_priority = {
+            let mut state = queue.state.lock().expect("expansion queue lock poisoned");
+            if state.priority_target.is_some() {
+                state.priority_running = true;
+                true
+            } else {
+                false
+            }
+        };
+        let generation = self.generation;
         self.active = Some(ActiveExpansion {
             rx,
-            cancel: Arc::clone(&cancel),
+            tx: tx.clone(),
+            queue: Arc::clone(&queue),
+            expand_fn: Arc::clone(&expand_fn),
+            ui_notify: ui_notify.clone(),
         });
-        cancel
+
+        spawn_bg_worker(
+            Arc::clone(&queue),
+            tx.clone(),
+            Arc::clone(&expand_fn),
+            ui_notify.clone(),
+            generation,
+        );
+        if spawn_priority {
+            spawn_priority_worker(queue, tx, expand_fn, ui_notify, generation);
+        }
     }
 
     fn cancel_and_advance(&mut self) {
         if let Some(active) = self.active.take() {
-            active.cancel.store(true, Ordering::Relaxed);
+            let mut state = active
+                .queue
+                .state
+                .lock()
+                .expect("expansion queue lock poisoned");
+            state.closed = true;
+            state.bg_queue.clear();
+            state.priority_target = None;
+            active.queue.cvar.notify_all();
         }
         self.generation += 1;
     }
@@ -95,12 +209,149 @@ impl ExpansionJob {
     }
 }
 
-#[cfg(test)]
-struct ExpansionDispatch {
-    paths: Vec<PathBuf>,
-    tx: Sender<ContainerExpandEvent>,
-    cancel: Arc<AtomicBool>,
+fn finish_expanded(
+    queue: &SharedExpansionQueue,
+    tx: &Sender<ContainerExpandEvent>,
+    ui_notify: Option<&Arc<dyn Fn() + Send + Sync>>,
     generation: u64,
+    path: PathBuf,
+    result: ContainerResult,
+) {
+    let (send_result, all_done) = {
+        let mut state = queue.state.lock().expect("expansion queue lock poisoned");
+        state.in_flight.remove(&path);
+        state.completed.insert(path.clone());
+        let send_result = !state.closed;
+        let all_done = send_result
+            && state.bg_queue.is_empty()
+            && state.priority_target.is_none()
+            && state.in_flight.is_empty();
+        queue.cvar.notify_all();
+        (send_result, all_done)
+    };
+    if send_result {
+        let _ = tx.send(ContainerExpandEvent::Expanded {
+            container_path: path,
+            result,
+            generation,
+        });
+        if all_done {
+            let _ = tx.send(ContainerExpandEvent::AllDone { generation });
+        }
+        if let Some(notify) = ui_notify {
+            notify();
+        }
+    }
+}
+
+fn spawn_bg_worker(
+    queue: Arc<SharedExpansionQueue>,
+    tx: Sender<ContainerExpandEvent>,
+    expand_fn: ExpandFn,
+    ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    generation: u64,
+) {
+    let _ = std::thread::Builder::new()
+        .name("bg-expansion".to_string())
+        .spawn(move || {
+            if let Err(e) = set_current_thread_background_io_priority() {
+                eprintln!("背景展開スレッドの I/O 優先度設定に失敗: {e}");
+            }
+            loop {
+                let next = {
+                    let mut state = queue.state.lock().expect("expansion queue lock poisoned");
+                    loop {
+                        if state.closed {
+                            state.bg_running = false;
+                            queue.cvar.notify_all();
+                            return;
+                        }
+                        let mut chosen = None;
+                        while let Some(path) = state.bg_queue.pop_front() {
+                            if !state.in_flight.contains(&path) && !state.completed.contains(&path)
+                            {
+                                state.in_flight.insert(path.clone());
+                                chosen = Some(path);
+                                break;
+                            }
+                        }
+                        if chosen.is_some() {
+                            break chosen;
+                        }
+                        if !state.in_flight.is_empty() || state.priority_target.is_some() {
+                            state = queue
+                                .cvar
+                                .wait(state)
+                                .expect("expansion queue lock poisoned");
+                            continue;
+                        }
+                        state.bg_running = false;
+                        queue.cvar.notify_all();
+                        break None;
+                    }
+                };
+                let Some(path) = next else {
+                    let _ = tx.send(ContainerExpandEvent::AllDone { generation });
+                    if let Some(notify) = &ui_notify {
+                        notify();
+                    }
+                    break;
+                };
+                let result = expand_fn(&path);
+                finish_expanded(&queue, &tx, ui_notify.as_ref(), generation, path, result);
+            }
+        });
+}
+
+fn spawn_priority_worker(
+    queue: Arc<SharedExpansionQueue>,
+    tx: Sender<ContainerExpandEvent>,
+    expand_fn: ExpandFn,
+    ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    generation: u64,
+) {
+    let _ = std::thread::Builder::new()
+        .name("priority-expansion".to_string())
+        .spawn(move || {
+            loop {
+                let next = {
+                    let mut state = queue.state.lock().expect("expansion queue lock poisoned");
+                    loop {
+                        if state.closed {
+                            state.priority_running = false;
+                            queue.cvar.notify_all();
+                            return;
+                        }
+                        if let Some(path) = state.priority_target.take() {
+                            if !state.in_flight.contains(&path) && !state.completed.contains(&path)
+                            {
+                                state.bg_queue.retain(|p| p != &path);
+                                state.in_flight.insert(path.clone());
+                                break Some(path);
+                            }
+                            continue;
+                        }
+                        if !state.bg_running
+                            && state.bg_queue.is_empty()
+                            && state.in_flight.is_empty()
+                        {
+                            state.priority_running = false;
+                            queue.cvar.notify_all();
+                            break None;
+                        }
+                        state = queue
+                            .cvar
+                            .wait(state)
+                            .expect("expansion queue lock poisoned");
+                    }
+                };
+                let Some(path) = next else {
+                    break;
+                };
+                let result = expand_fn(&path);
+                finish_expanded(&queue, &tx, ui_notify.as_ref(), generation, path, result);
+            }
+        });
 }
 
 struct CurrentEdit {
@@ -126,7 +377,7 @@ pub struct Document {
     pending_navigation_intent: Option<(PathBuf, NavigationDirection)>,
     ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
-    expansion_dispatch: Option<Sender<ExpansionDispatch>>,
+    test_expander: Option<ExpandFn>,
 }
 
 impl Document {
@@ -157,7 +408,7 @@ impl Document {
             pending_navigation_intent: None,
             ui_notify: None,
             #[cfg(test)]
-            expansion_dispatch: None,
+            test_expander: None,
         }
     }
 
@@ -401,7 +652,7 @@ impl Document {
         }
         let _ = self.event_sender.send(DocumentEvent::FileListChanged);
 
-        self.start_background_expansion();
+        self.sync_background_expansion(None);
 
         self.load_current();
         Ok(())
@@ -569,7 +820,16 @@ impl Document {
         entries
     }
 
-    fn start_background_expansion(&mut self) {
+    fn make_expand_fn(&self) -> ExpandFn {
+        #[cfg(test)]
+        if let Some(expander) = &self.test_expander {
+            return Arc::clone(expander);
+        }
+        let archive_manager = Arc::clone(&self.archive_manager);
+        Arc::new(move |path: &Path| process_single_container(path, &archive_manager, Self::is_pdf))
+    }
+
+    fn sync_background_expansion(&mut self, priority: Option<PathBuf>) {
         let current_idx = self.file_list.current_index().unwrap_or(0);
         let mut pending_paths: Vec<(usize, PathBuf)> = Vec::new();
         for (i, file) in self.file_list.files().iter().enumerate() {
@@ -584,12 +844,11 @@ impl Document {
             }
         }
 
-        if pending_paths.is_empty() {
-            return;
-        }
+        let pending_set: HashSet<&PathBuf> = pending_paths.iter().map(|(_, p)| p).collect();
+        self.container_states
+            .retain(|path, state| *state == ContainerState::Expanded || pending_set.contains(path));
 
         pending_paths.sort_by_key(|(idx, _)| (*idx as isize - current_idx as isize).unsigned_abs());
-
         let paths: Vec<PathBuf> = pending_paths.into_iter().map(|(_, p)| p).collect();
 
         for path in &paths {
@@ -597,77 +856,12 @@ impl Document {
                 .insert(path.clone(), ContainerState::InFlight);
         }
 
-        let (tx, rx) = crossbeam_channel::unbounded();
-        let cancel = self.expansion.start(rx);
-        let generation = self.expansion.generation;
-        #[cfg(test)]
-        if let Some(dispatch) = &self.expansion_dispatch {
-            assert!(
-                dispatch
-                    .send(ExpansionDispatch {
-                        paths,
-                        tx,
-                        cancel,
-                        generation
-                    })
-                    .is_ok()
-            );
-            return;
-        }
+        let priority = priority
+            .filter(|p| !matches!(self.container_states.get(p), Some(ContainerState::Expanded)));
 
-        let archive_manager = Arc::clone(&self.archive_manager);
-        let ui_notify = self.ui_notify.clone();
-        let event_sender = self.event_sender.clone();
-
-        std::thread::spawn(move || {
-            let pool = match build_expansion_pool() {
-                Ok(pool) => pool,
-                Err(e) => {
-                    let _ = event_sender.send(DocumentEvent::Error(
-                        ErrorNotice::new(
-                            "バックグラウンド展開用スレッドプールの作成に失敗しました",
-                            "未展開のコンテナは表示した時点で展開します。改善しない場合はぐらびゅを再起動してください",
-                        )
-                        .with_detail(e.to_string()),
-                    ));
-                    let _ = tx.send(ContainerExpandEvent::AllDone { generation });
-                    if let Some(notify) = &ui_notify {
-                        notify();
-                    }
-                    return;
-                }
-            };
-
-            pool.install(|| {
-                paths.par_iter().for_each(|path| {
-                    if cancel.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let result = process_single_container(path, &archive_manager, Self::is_pdf);
-                    let _ = tx.send(ContainerExpandEvent::Expanded {
-                        container_path: path.clone(),
-                        result,
-                        generation,
-                    });
-                    if let Some(notify) = &ui_notify {
-                        notify();
-                    }
-                });
-            });
-
-            let _ = tx.send(ContainerExpandEvent::AllDone { generation });
-            if let Some(notify) = &ui_notify {
-                notify();
-            }
-        });
-    }
-
-    fn reschedule_background_expansion(&mut self) {
-        if !self.file_list.has_pending() {
-            return;
-        }
-        self.expansion.cancel_and_advance();
-        self.start_background_expansion();
+        let expand_fn = self.make_expand_fn();
+        self.expansion
+            .sync_schedule(paths, priority, expand_fn, self.ui_notify.clone());
     }
 
     pub fn process_expand_results(&mut self) {
@@ -885,8 +1079,9 @@ impl Document {
         {
             self.set_current_image(None);
 
-            self.pending_navigation_intent = Some((container_path, self.last_navigation_direction));
-            self.reschedule_background_expansion();
+            self.pending_navigation_intent =
+                Some((container_path.clone(), self.last_navigation_direction));
+            self.sync_background_expansion(Some(container_path));
 
             self.send_navigation_changed();
             return;
@@ -1109,7 +1304,7 @@ impl Document {
 
     pub fn after_list_change(&mut self) {
         self.invalidate_cache();
-        self.reschedule_background_expansion();
+        self.sync_background_expansion(None);
         let _ = self.event_sender.send(DocumentEvent::FileListChanged);
         if self.file_list.len() > 0 {
             self.load_current();
@@ -1515,8 +1710,14 @@ mod tests {
             &[("1.png", &white), ("2.png", &png_bytes(black))],
         );
         let (mut doc, _events) = test_document();
-        let (dispatch, _worker) = crossbeam_channel::unbounded();
-        doc.expansion_dispatch = Some(dispatch);
+        let (_release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
+        doc.test_expander = Some(Arc::new(move |path: &Path| {
+            let _ = release_rx.recv();
+            ContainerResult::Error {
+                path: path.to_path_buf(),
+                error: "blocked".into(),
+            }
+        }));
 
         doc.open_containers(&paths).unwrap();
         doc.navigate(Navigation::Last);
@@ -1534,118 +1735,249 @@ mod tests {
     }
 
     #[test]
-    fn background_expansion_operations_discard_old_results_and_resolve_navigation() {
+    fn navigating_to_in_flight_container_reuses_single_expansion_and_displays_image() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let dir = setup_test_dir("expansion_in_flight_reuse", 0);
+        let paths = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
+        let white = create_1x1_white_png();
+        for (i, path) in paths.iter().enumerate() {
+            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
+        }
+
+        let (started_tx, started_rx) = crossbeam_channel::unbounded();
+        let (release_tx, release_rx) = crossbeam_channel::unbounded();
+        let call_counts: Arc<Mutex<HashMap<PathBuf, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+        let max_bg_parallel = Arc::new(AtomicUsize::new(0));
+        let cur_bg_parallel = Arc::new(AtomicUsize::new(0));
+
         let (mut doc, _events) = test_document();
-        let root = setup_test_dir("expansion_sequence", 0);
-        let path = PathBuf::from("current.zip");
-        doc.file_list
-            .push(crate::test_helpers::make_pending_container_info(
-                "current.zip",
-            ));
-        let (dispatch, worker) = crossbeam_channel::unbounded();
-        doc.expansion_dispatch = Some(dispatch);
+        let archive_manager = Arc::clone(&doc.archive_manager);
+        let counts_clone = Arc::clone(&call_counts);
+        let cur_clone = Arc::clone(&cur_bg_parallel);
+        let max_clone = Arc::clone(&max_bg_parallel);
+        let b_path = paths[1].clone();
+        doc.test_expander = Some(Arc::new(move |path: &Path| {
+            {
+                let mut counts = counts_clone.lock().expect("counts lock poisoned");
+                *counts.entry(path.to_path_buf()).or_insert(0) += 1;
+            }
+            if std::thread::current().name() == Some("bg-expansion") {
+                let prev = cur_clone.fetch_add(1, Ordering::SeqCst);
+                max_clone.fetch_max(prev + 1, Ordering::SeqCst);
+            }
+            if path == b_path {
+                let _ = started_tx.send(path.to_path_buf());
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            }
+            let result = process_single_container(path, &archive_manager, Document::is_pdf);
+            if std::thread::current().name() == Some("bg-expansion") {
+                cur_clone.fetch_sub(1, Ordering::SeqCst);
+            }
+            result
+        }));
 
-        let stale_result = |name: &str, generation| {
-            let temp_dir = root.join(name);
-            std::fs::create_dir(&temp_dir).unwrap();
-            let event = ContainerExpandEvent::Expanded {
-                container_path: path.clone(),
-                result: ContainerResult::TempExtracted {
-                    path: path.clone(),
-                    temp_dir: types::ExtractedDirectory(temp_dir.clone()),
-                    entries: Vec::new(),
-                },
-                generation,
-            };
-            (event, temp_dir)
-        };
-
-        let phase = |doc: &Document| (doc.expansion.generation, doc.expansion.active.is_some());
-        let legal_edges = [
-            ((0, false), (0, true)),
-            ((0, true), (1, true)),
-            ((1, true), (1, false)),
-        ];
-        let mut before = phase(&doc);
-        let mut check = |doc: &Document, expected| {
-            let after = phase(doc);
-            assert_eq!(after, expected);
-            assert!(before == after || legal_edges.contains(&(before, after)));
-            before = after;
-        };
-
-        doc.start_background_expansion();
-        check(&doc, (0, true));
-        let old = worker.try_recv().unwrap();
-        assert_eq!(old.paths, std::slice::from_ref(&path));
-        assert_eq!(old.generation, 0);
-        let (queued, queued_dir) = stale_result("queued", 0);
-        old.tx.send(queued).unwrap();
-
-        doc.navigate(Navigation::Last);
-        check(&doc, (1, true));
+        doc.open_containers(&paths).unwrap();
+        let gen_before = doc.expansion.generation;
         assert_eq!(
-            doc.pending_navigation_intent,
-            Some((path.clone(), NavigationDirection::Backward))
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            paths[1]
         );
-        assert!(old.cancel.load(Ordering::Relaxed));
-        assert!(!queued_dir.exists());
-        let (late, late_dir) = stale_result("late", 0);
-        assert!(old.tx.send(late).is_err());
-        assert!(!late_dir.exists());
 
-        let ExpansionDispatch {
-            paths,
-            tx,
-            cancel,
-            generation,
-        } = worker.try_recv().unwrap();
-        assert_eq!(paths, std::slice::from_ref(&path));
-        assert_eq!(generation, 1);
-        assert!(!Arc::ptr_eq(&cancel, &old.cancel));
-        let (stale, stale_dir) = stale_result("stale", 0);
-        tx.send(ContainerExpandEvent::AllDone { generation: 0 })
-            .unwrap();
-        tx.send(stale).unwrap();
-        doc.process_expand_results();
-        check(&doc, (1, true));
-        assert!(!stale_dir.exists());
-        assert!(doc.archive_temp_dirs.is_empty());
-        assert_eq!(doc.find_pending_index(&path), Some(0));
-        assert!(doc.pending_navigation_intent.is_some());
+        doc.navigate(Navigation::To(1));
+        assert_eq!(doc.expansion.generation, gen_before);
+        assert!(doc.current_image().is_none());
 
-        let current_dir = root.join("current");
-        std::fs::create_dir(&current_dir).unwrap();
-        let entries = ["first.png", "last.png"].map(|name| {
-            let file = current_dir.join(name);
-            std::fs::write(&file, create_1x1_white_png()).unwrap();
-            (file, name.into(), std::time::SystemTime::UNIX_EPOCH)
-        });
-        tx.send(ContainerExpandEvent::Expanded {
-            container_path: path.clone(),
-            result: ContainerResult::TempExtracted {
-                path: path.clone(),
-                temp_dir: types::ExtractedDirectory(current_dir.clone()),
-                entries: entries.into(),
-            },
-            generation: 1,
-        })
-        .unwrap();
-        doc.process_expand_results();
-        check(&doc, (1, true));
-        assert!(doc.pending_navigation_intent.is_none());
-        assert!(!doc.file_list.has_pending());
-        assert_eq!(doc.file_list.files().len(), 2);
-        assert_eq!(doc.file_list.current_index(), Some(1));
-        assert!(doc.current_image.is_some());
-        assert!(current_dir.is_dir());
+        release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while doc.current_image().is_none() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            doc.process_expand_results();
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
-        tx.send(ContainerExpandEvent::AllDone { generation: 1 })
-            .unwrap();
-        doc.process_expand_results();
-        check(&doc, (1, false));
-        assert!(!cancel.load(Ordering::Relaxed));
-        assert_eq!(Arc::strong_count(&cancel), 1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while doc.file_list.has_pending() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            doc.process_expand_results();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let counts = call_counts.lock().expect("counts lock poisoned");
+        assert_eq!(counts.get(&paths[1]), Some(&1));
+        assert_eq!(counts.get(&paths[2]), Some(&1));
+        assert_eq!(max_bg_parallel.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn navigating_to_pending_container_expands_without_waiting_for_bg_worker() {
+        use std::time::Duration;
+
+        let dir = setup_test_dir("expansion_priority_slot", 0);
+        let paths = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
+        let white = create_1x1_white_png();
+        for (i, path) in paths.iter().enumerate() {
+            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
+        }
+
+        let (b_started_tx, b_started_rx) = crossbeam_channel::unbounded();
+        let (b_release_tx, b_release_rx) = crossbeam_channel::unbounded();
+        let call_counts: Arc<Mutex<HashMap<PathBuf, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+
+        let (mut doc, _events) = test_document();
+        let archive_manager = Arc::clone(&doc.archive_manager);
+        let counts_clone = Arc::clone(&call_counts);
+        let b_path = paths[1].clone();
+        doc.test_expander = Some(Arc::new(move |path: &Path| {
+            {
+                let mut counts = counts_clone.lock().expect("counts lock poisoned");
+                *counts.entry(path.to_path_buf()).or_insert(0) += 1;
+            }
+            if path == b_path {
+                let _ = b_started_tx.send(());
+                let _ = b_release_rx.recv_timeout(Duration::from_secs(5));
+            }
+            process_single_container(path, &archive_manager, Document::is_pdf)
+        }));
+
+        doc.open_containers(&paths).unwrap();
+        b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        doc.navigate(Navigation::To(2));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while doc.current_image().is_none() {
+            assert!(std::time::Instant::now() < deadline, "priority timed out");
+            doc.process_expand_results();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        b_release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while doc.file_list.has_pending() {
+            assert!(std::time::Instant::now() < deadline, "bg timed out");
+            doc.process_expand_results();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let counts = call_counts.lock().expect("counts lock poisoned");
+        assert_eq!(counts.get(&paths[1]), Some(&1));
+        assert_eq!(counts.get(&paths[2]), Some(&1));
+    }
+
+    #[test]
+    fn busy_priority_worker_expands_latest_navigation_target_next() {
+        use std::time::Duration;
+
+        let dir = setup_test_dir("expansion_priority_latest", 0);
+        let paths = ["a.zip", "b.zip", "c.zip", "d.zip", "e.zip"].map(|name| dir.join(name));
+        let white = create_1x1_white_png();
+        for (i, path) in paths.iter().enumerate() {
+            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
+        }
+
+        let (b_started_tx, b_started_rx) = crossbeam_channel::unbounded();
+        let (b_release_tx, b_release_rx) = crossbeam_channel::unbounded();
+        let (c_started_tx, c_started_rx) = crossbeam_channel::unbounded();
+        let (c_release_tx, c_release_rx) = crossbeam_channel::unbounded();
+        let priority_order: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let (mut doc, _events) = test_document();
+        let archive_manager = Arc::clone(&doc.archive_manager);
+        let order_clone = Arc::clone(&priority_order);
+        let b_path = paths[1].clone();
+        let c_path = paths[2].clone();
+        doc.test_expander = Some(Arc::new(move |path: &Path| {
+            if std::thread::current().name() == Some("priority-expansion") {
+                order_clone
+                    .lock()
+                    .expect("order lock poisoned")
+                    .push(path.to_path_buf());
+            }
+            if path == b_path {
+                let _ = b_started_tx.send(());
+                let _ = b_release_rx.recv_timeout(Duration::from_secs(5));
+            } else if path == c_path {
+                let _ = c_started_tx.send(());
+                let _ = c_release_rx.recv_timeout(Duration::from_secs(5));
+            }
+            process_single_container(path, &archive_manager, Document::is_pdf)
+        }));
+
+        doc.open_containers(&paths).unwrap();
+        b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        doc.navigate(Navigation::To(2));
+        c_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        doc.navigate(Navigation::To(3));
+        doc.navigate(Navigation::To(4));
+        c_release_tx.send(()).unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while doc.current_image().is_none() {
+            assert!(std::time::Instant::now() < deadline, "latest timed out");
+            doc.process_expand_results();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        b_release_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while doc.file_list.has_pending() {
+            assert!(std::time::Instant::now() < deadline, "all timed out");
+            doc.process_expand_results();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let order = priority_order.lock().expect("order lock poisoned");
+        assert_eq!(order.as_slice(), &[paths[2].clone(), paths[4].clone()]);
+    }
+
+    #[test]
+    fn list_removal_discards_removed_container_without_restarting_others() {
+        use std::time::Duration;
+
+        let dir = setup_test_dir("expansion_removal", 0);
+        let paths = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
+        let white = create_1x1_white_png();
+        for (i, path) in paths.iter().enumerate() {
+            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
+        }
+
+        let (b_started_tx, b_started_rx) = crossbeam_channel::unbounded();
+        let (b_release_tx, b_release_rx) = crossbeam_channel::unbounded();
+        let (mut doc, _events) = test_document();
+        let archive_manager = Arc::clone(&doc.archive_manager);
+        let b_path = paths[1].clone();
+        doc.test_expander = Some(Arc::new(move |path: &Path| {
+            if path == b_path {
+                let _ = b_started_tx.send(());
+                let _ = b_release_rx.recv_timeout(Duration::from_secs(5));
+            }
+            process_single_container(path, &archive_manager, Document::is_pdf)
+        }));
+
+        doc.open_containers(&paths).unwrap();
+        let gen_before = doc.expansion.generation;
+        b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        doc.remove_indices_from_list(&[1]);
+        assert_eq!(doc.expansion.generation, gen_before);
+        b_release_tx.send(()).unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while doc.file_list.has_pending() || doc.expansion.active.is_some() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            doc.process_expand_results();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(doc.file_list.len(), 2);
+        assert!(
+            doc.file_list
+                .files()
+                .iter()
+                .all(|f| f.source.archive_path() != Some(paths[1].as_path()))
+        );
     }
 
     #[test]
@@ -1987,7 +2319,17 @@ mod tests {
             let old = dir.join("old.zip");
             let other_old = dir.join("other_old.zip");
             let (sender, receiver) = crossbeam_channel::unbounded();
-            let flag = doc.expansion.start(receiver);
+            let queue = Arc::new(SharedExpansionQueue::new(
+                vec![old.clone(), other_old.clone()],
+                None,
+            ));
+            doc.expansion.active = Some(ActiveExpansion {
+                rx: receiver,
+                tx: sender.clone(),
+                queue: Arc::clone(&queue),
+                expand_fn: doc.make_expand_fn(),
+                ui_notify: None,
+            });
             doc.container_states
                 .insert(old.clone(), ContainerState::InFlight);
             doc.container_states
@@ -2011,7 +2353,7 @@ mod tests {
                 5 => doc.open_containers(std::slice::from_ref(&archive)).unwrap(),
                 _ => doc.open_folder(&dir).unwrap(),
             }
-            assert!(flag.load(Ordering::Relaxed));
+            assert!(queue.state.lock().expect("queue lock poisoned").closed);
             assert!(doc.expansion.generation > generation);
             assert!(!doc.container_states.contains_key(&old));
             assert!(!doc.container_states.contains_key(&other_old));
@@ -2113,7 +2455,7 @@ mod tests {
     #[test]
     fn changed_filter_discards_old_worker_result_before_displaying_new_generation() {
         use crate::persistent_filter::FilterOperation;
-        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
 
         struct GatedDecoder {

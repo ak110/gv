@@ -58,17 +58,3 @@ pub(super) fn set_current_thread_background_io_priority() -> windows::core::Resu
     };
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }
 }
-
-pub(super) fn build_expansion_pool() -> anyhow::Result<rayon::ThreadPool> {
-    use anyhow::Context;
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .thread_name(|_| "bg-expansion".to_string())
-        .start_handler(|_idx| {
-            if let Err(e) = set_current_thread_background_io_priority() {
-                eprintln!("背景展開スレッドの I/O 優先度設定に失敗: {e}");
-            }
-        })
-        .build()
-        .context("背景展開用 rayon プールの構築に失敗")
-}
