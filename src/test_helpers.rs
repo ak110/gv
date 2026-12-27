@@ -676,34 +676,6 @@ pub fn assert_same_image(actual: &DecodedImage, expected: &DecodedImage) {
     assert_eq!(actual.data, expected.data);
 }
 
-pub fn neutralize_batch_line(bytes: &[u8], ascii_prefix: &[u8]) -> Vec<u8> {
-    let crlf = b"\r\n";
-    let mut result = Vec::new();
-    let mut pos = 0;
-    while pos < bytes.len() {
-        let line_end = bytes[pos..]
-            .windows(2)
-            .position(|w| w == crlf)
-            .map_or(bytes.len(), |p| pos + p);
-        let line = &bytes[pos..line_end];
-
-        if line.starts_with(ascii_prefix) {
-            result.extend_from_slice(b"rem ");
-            result.extend_from_slice(line);
-        } else {
-            result.extend_from_slice(line);
-        }
-
-        if line_end + 2 <= bytes.len() {
-            result.extend_from_slice(crlf);
-            pos = line_end + 2;
-        } else {
-            pos = bytes.len();
-        }
-    }
-    result
-}
-
 pub fn setup_test_dir(name: &str, count: usize) -> TempDir {
     let dir = TempDir::new(name);
     std::fs::create_dir_all(&dir).unwrap();

@@ -53,6 +53,15 @@ fn main() {
         }
     }
 
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == updater::APPLY_UPDATE_ARG)
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        let code = updater::run_apply_update_from_args(&args);
+        std::process::exit(code);
+    }
+
     if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
             "--help" | "-h" => {

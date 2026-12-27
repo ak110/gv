@@ -1,9 +1,8 @@
 use super::*;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
+use std::collections::{HashSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum File {
+enum FileContent {
     Absent,
     Original,
     New,
@@ -11,237 +10,332 @@ enum File {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct State {
-    pc: usize,
-    target: File,
-    backup: File,
-    staged: bool,
-    placed: u8,
-    failed: bool,
-    restarted: bool,
+struct FsState {
+    target: FileContent,
+    backup: FileContent,
+    extras: [FileContent; 2],
+    extra_backups: [FileContent; 2],
+    extra_count: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Op<'a> {
-    Goto(&'a str),
-    IfFailed(bool, &'a str),
-    IfTargetExists(&'a str),
-    IfBackupExists(&'a str),
-    DeleteTarget,
-    Backup,
-    Install,
-    Restore,
-    Copy(u8),
-    Done,
-    Launch,
-    ExitSuccess,
-    Halt,
-    Next,
-}
-
-fn parse<'a>(batch: &'a str, extras: &[PathBuf]) -> (Vec<Op<'a>>, HashMap<&'a str, usize>) {
-    let mut code = Vec::new();
-    let mut labels = HashMap::new();
-    for line in batch.lines().map(str::trim) {
-        if let Some(label) = line.strip_prefix(':') {
-            assert!(
-                labels.insert(label, code.len()).is_none(),
-                "重複ラベル: {label}"
-            );
-            continue;
-        }
-        let op = if let Some(label) = line.strip_prefix("goto ") {
-            Op::Goto(label)
-        } else if let Some(label) = line.strip_prefix("if %errorlevel% equ 0 goto ") {
-            Op::IfFailed(false, label)
-        } else if let Some(label) = line.strip_prefix("if %errorlevel% neq 0 goto ") {
-            Op::IfFailed(true, label)
-        } else if let Some(label) = line.strip_prefix("if errorlevel 1 goto ") {
-            Op::IfFailed(true, label)
-        } else if let Some(label) = line.strip_prefix(r#"if exist "install/gv.exe" goto "#) {
-            Op::IfTargetExists(label)
-        } else if let Some(label) = line.strip_prefix(r#"if exist "install/gv.exe.old" goto "#) {
-            Op::IfBackupExists(label)
-        } else if let Some(index) = extras.iter().position(|path| {
-            line == format!(
-                r#"copy /y "work/{0}" "install/{0}""#,
-                path.file_name().unwrap().display()
-            )
-        }) {
-            Op::Copy(1 << index)
-        } else {
-            match line {
-                r#"if exist "install/gv.exe" del /f "install/gv.exe""# => Op::DeleteTarget,
-                r#"rename "install/gv.exe" "gv.exe.old""# => Op::Backup,
-                r#"move /y "work/update.exe" "install/gv.exe""# => Op::Install,
-                r#"rename "install/gv.exe.old" "gv.exe""# => Op::Restore,
-                "echo 更新が完了しました。ぐらびゅ を起動します..." => Op::Done,
-                r#"cd /d "%TEMP%" & rmdir /s /q "work" & exit 0"# => Op::ExitSuccess,
-                r#"start "" /D "%TEMP%" "install/gv.exe""# => Op::Launch,
-                "exit /b 1" => Op::Halt,
-                "@echo off"
-                | "chcp 65001 >nul"
-                | "title gv update"
-                | "pause >nul"
-                | "timeout /t 1 /nobreak >nul"
-                | ""
-                | "echo." => Op::Next,
-                line if line.starts_with("echo ") => Op::Next,
-                r#"tasklist /fi "PID eq 42" 2>nul | find "42" >nul"# => {
-                    Op::IfFailed(false, "wait_done")
-                }
-                _ => panic!("未対応のバッチ命令: {line}"),
-            }
-        };
-        code.push(op);
+impl FsState {
+    fn has_recoverable_exe(&self) -> bool {
+        matches!(self.target, FileContent::Original | FileContent::New)
+            || matches!(self.backup, FileContent::Original | FileContent::New)
     }
-    (code, labels)
+
+    fn all_new(&self) -> bool {
+        self.target == FileContent::New
+            && self.extras[..self.extra_count]
+                .iter()
+                .all(|&e| e == FileContent::New)
+    }
+
+    fn all_original(&self, initial_extras: [FileContent; 2]) -> bool {
+        self.target == FileContent::Original
+            && self.backup == FileContent::Absent
+            && self.extras[..self.extra_count] == initial_extras[..self.extra_count]
+    }
 }
 
-fn explore(extra_count: usize, allow_restart: bool) -> (usize, Vec<(State, &'static str)>) {
-    let extras = ["work%TEMP%/extra-a", "work%TEMP%/extra-b"]
-        .into_iter()
-        .take(extra_count)
-        .map(PathBuf::from)
-        .collect::<Vec<_>>();
-    let raw = build_update_batch_bytes(
-        Path::new("work%TEMP%/update.bat"),
-        Path::new("work%TEMP%/update.exe"),
-        Path::new("install100%/gv.exe"),
-        &extras,
-        42,
-    )
-    .unwrap();
-    let batch = std::str::from_utf8(&raw[3..])
-        .unwrap()
-        .replace('\\', "/")
-        .replace("work%%TEMP%%", "work")
-        .replace("install100%%", "install");
-    let (code, labels) = parse(&batch, &extras);
-    let mut pending = [File::Absent, File::Original]
-        .into_iter()
-        .map(|backup| State {
-            pc: labels["wait_done"],
-            target: File::Original,
-            backup,
-            staged: true,
-            placed: 0,
-            failed: false,
-            restarted: false,
-        })
-        .collect::<VecDeque<_>>();
-    let mut seen = HashSet::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Outcome {
+    Ok,
+    Fail,
+    PartialFail,
+}
+
+struct TraceOps {
+    state: FsState,
+    script: Vec<Outcome>,
+    cursor: usize,
+    launched: bool,
+    intermediate_states: Vec<FsState>,
+    violations: Vec<String>,
+}
+
+impl TraceOps {
+    fn new(initial: FsState, script: Vec<Outcome>) -> Self {
+        Self {
+            state: initial,
+            script,
+            cursor: 0,
+            launched: false,
+            intermediate_states: vec![initial],
+            violations: Vec::new(),
+        }
+    }
+
+    fn next_outcome(&mut self) -> Outcome {
+        let out = self.script.get(self.cursor).copied().unwrap_or(Outcome::Ok);
+        self.cursor += 1;
+        out
+    }
+
+    fn record(&mut self) {
+        self.intermediate_states.push(self.state);
+        if !self.state.has_recoverable_exe() {
+            self.violations
+                .push(format!("復旧可能な実行ファイルがない: {:?}", self.state));
+        }
+    }
+}
+
+impl UpdateOps for TraceOps {
+    fn extra_count(&self) -> usize {
+        self.state.extra_count
+    }
+
+    fn target_exists(&self) -> bool {
+        self.state.target != FileContent::Absent
+    }
+
+    fn backup_exists(&self) -> bool {
+        self.state.backup != FileContent::Absent
+    }
+
+    fn backup_target(&mut self) -> Result<()> {
+        match self.next_outcome() {
+            Outcome::Ok => {
+                if self.state.target != FileContent::Absent
+                    && self.state.backup == FileContent::Absent
+                {
+                    self.state.backup = self.state.target;
+                    self.state.target = FileContent::Absent;
+                    self.record();
+                    Ok(())
+                } else {
+                    anyhow::bail!("backup_target precondition failed")
+                }
+            }
+            Outcome::Fail | Outcome::PartialFail => {
+                self.record();
+                anyhow::bail!("backup_target failed")
+            }
+        }
+    }
+
+    fn install_target(&mut self) -> Result<()> {
+        match self.next_outcome() {
+            Outcome::Ok => {
+                self.state.target = FileContent::New;
+                self.record();
+                Ok(())
+            }
+            Outcome::Fail => {
+                self.record();
+                anyhow::bail!("install_target failed")
+            }
+            Outcome::PartialFail => {
+                self.state.target = FileContent::Partial;
+                self.record();
+                anyhow::bail!("install_target partial")
+            }
+        }
+    }
+
+    fn remove_target(&mut self) -> Result<()> {
+        match self.next_outcome() {
+            Outcome::Ok => {
+                self.state.target = FileContent::Absent;
+                self.record();
+                Ok(())
+            }
+            Outcome::Fail | Outcome::PartialFail => {
+                self.record();
+                anyhow::bail!("remove_target failed")
+            }
+        }
+    }
+
+    fn restore_target(&mut self) -> Result<()> {
+        match self.next_outcome() {
+            Outcome::Ok => {
+                if self.state.backup != FileContent::Absent
+                    && self.state.target == FileContent::Absent
+                {
+                    self.state.target = self.state.backup;
+                    self.state.backup = FileContent::Absent;
+                    self.record();
+                    Ok(())
+                } else {
+                    anyhow::bail!("restore_target precondition failed")
+                }
+            }
+            Outcome::Fail | Outcome::PartialFail => {
+                self.record();
+                anyhow::bail!("restore_target failed")
+            }
+        }
+    }
+
+    fn extra_exists(&self, index: usize) -> bool {
+        self.state.extras[index] != FileContent::Absent
+    }
+
+    fn backup_extra(&mut self, index: usize) -> Result<()> {
+        match self.next_outcome() {
+            Outcome::Ok => {
+                self.state.extra_backups[index] = self.state.extras[index];
+                self.state.extras[index] = FileContent::Absent;
+                self.record();
+                Ok(())
+            }
+            Outcome::Fail | Outcome::PartialFail => {
+                self.record();
+                anyhow::bail!("backup_extra failed")
+            }
+        }
+    }
+
+    fn install_extra(&mut self, index: usize) -> Result<()> {
+        match self.next_outcome() {
+            Outcome::Ok => {
+                self.state.extras[index] = FileContent::New;
+                self.record();
+                Ok(())
+            }
+            Outcome::Fail => {
+                self.record();
+                anyhow::bail!("install_extra failed")
+            }
+            Outcome::PartialFail => {
+                self.state.extras[index] = FileContent::Partial;
+                self.record();
+                anyhow::bail!("install_extra partial")
+            }
+        }
+    }
+
+    fn remove_extra(&mut self, index: usize) -> Result<()> {
+        match self.next_outcome() {
+            Outcome::Ok => {
+                self.state.extras[index] = FileContent::Absent;
+                self.record();
+                Ok(())
+            }
+            Outcome::Fail | Outcome::PartialFail => {
+                self.record();
+                anyhow::bail!("remove_extra failed")
+            }
+        }
+    }
+
+    fn restore_extra(&mut self, index: usize) -> Result<()> {
+        match self.next_outcome() {
+            Outcome::Ok => {
+                self.state.extras[index] = self.state.extra_backups[index];
+                self.state.extra_backups[index] = FileContent::Absent;
+                self.record();
+                Ok(())
+            }
+            Outcome::Fail | Outcome::PartialFail => {
+                self.record();
+                anyhow::bail!("restore_extra failed")
+            }
+        }
+    }
+
+    fn remove_extra_backup(&mut self, index: usize) {
+        self.state.extra_backups[index] = FileContent::Absent;
+        self.record();
+    }
+
+    fn launch_target(&mut self) -> Result<()> {
+        if !self.state.all_new() {
+            self.violations
+                .push(format!("必要な配置が済む前に起動した: {:?}", self.state));
+        }
+        self.launched = true;
+        match self.next_outcome() {
+            Outcome::Ok => Ok(()),
+            Outcome::Fail | Outcome::PartialFail => anyhow::bail!("launch failed"),
+        }
+    }
+}
+
+fn explore_all_outcomes(initial: FsState) -> (usize, HashSet<FsState>, Vec<String>) {
+    let mut queue: VecDeque<Vec<Outcome>> = VecDeque::new();
+    queue.push_back(Vec::new());
+    let mut visited_scripts: HashSet<Vec<Outcome>> = HashSet::new();
+    let mut reachable_states: HashSet<FsState> = HashSet::new();
     let mut violations = Vec::new();
-    let required = (1 << extra_count) - 1;
-    while let Some(state) = pending.pop_front() {
-        if !seen.insert(state) {
-            continue;
+    let mut runs = 0usize;
+
+    while let Some(prefix) = queue.pop_front() {
+        let mut ops = TraceOps::new(initial, prefix.clone());
+        let result = execute_update_with_ops(&mut ops);
+        runs += 1;
+
+        for st in &ops.intermediate_states {
+            reachable_states.insert(*st);
         }
-        if !matches!(state.target, File::Original | File::New)
-            && !matches!(state.backup, File::Original | File::New)
+        violations.extend(ops.violations);
+        if result.is_ok() && !ops.state.all_new() {
+            violations.push(format!("配置未完了で成功終了した: {:?}", ops.state));
+        }
+        if result.is_err()
+            && !ops.launched
+            && prefix.iter().filter(|&&o| o != Outcome::Ok).count() == 1
+            && initial.backup == FileContent::Absent
+            && !ops.state.all_original(initial.extras)
         {
-            violations.push((state, "復旧可能な実行ファイルがない"));
-            continue;
+            violations.push(format!(
+                "単一障害のロールバックで新旧が混ざった: prefix={prefix:?} state={:?}",
+                ops.state
+            ));
         }
-        if allow_restart && !state.restarted {
-            pending.push_back(State {
-                pc: labels["wait_done"],
-                failed: false,
-                restarted: true,
-                ..state
-            });
-        }
-        let mut next = State {
-            pc: state.pc + 1,
-            ..state
-        };
-        match code[state.pc] {
-            Op::Goto(label) => next.pc = labels[label],
-            Op::IfFailed(value, label) if state.failed == value => next.pc = labels[label],
-            Op::IfTargetExists(label) if state.target != File::Absent => next.pc = labels[label],
-            Op::Done | Op::Launch | Op::ExitSuccess => {
-                if state.target != File::New || state.placed != required {
-                    violations.push((state, "必要な配置が済む前に完了または起動した"));
-                }
-                if matches!(code[state.pc], Op::ExitSuccess) {
-                    continue;
-                }
-                if matches!(code[state.pc], Op::Launch) && state.target == File::New {
-                    pending.push_back(State {
-                        backup: File::Absent,
-                        ..next
-                    });
+
+        let used = ops.cursor;
+        if used > prefix.len() {
+            for pos in prefix.len()..used {
+                let mut base = prefix.clone();
+                base.resize(pos, Outcome::Ok);
+                for alt in [Outcome::Fail, Outcome::PartialFail] {
+                    let mut next = base.clone();
+                    next.push(alt);
+                    if visited_scripts.insert(next.clone()) {
+                        queue.push_back(next);
+                    }
                 }
             }
-            Op::Halt => continue,
-            Op::IfBackupExists(label) if state.backup != File::Absent => next.pc = labels[label],
-            Op::DeleteTarget | Op::Backup | Op::Install | Op::Restore | Op::Copy(_) => {
-                pending.push_back(State {
-                    failed: true,
-                    ..next
-                });
-                next.failed = false;
-                match code[state.pc] {
-                    Op::DeleteTarget => next.target = File::Absent,
-                    Op::Backup if state.target != File::Absent && state.backup == File::Absent => {
-                        next.backup = state.target;
-                        next.target = File::Absent;
-                    }
-                    Op::Install if state.staged => {
-                        pending.push_back(State {
-                            target: File::Partial,
-                            failed: true,
-                            ..next
-                        });
-                        next.staged = false;
-                        next.target = File::New;
-                    }
-                    Op::Restore if state.backup != File::Absent && state.target == File::Absent => {
-                        next.target = state.backup;
-                        next.backup = File::Absent;
-                    }
-                    Op::Copy(bit) => {
-                        pending.push_back(State {
-                            placed: state.placed & !bit,
-                            failed: true,
-                            ..next
-                        });
-                        next.placed |= bit;
-                    }
-                    _ => continue,
-                }
-            }
-            _ => {}
         }
-        pending.push_back(next);
     }
-    (seen.len(), violations)
+
+    (runs, reachable_states, violations)
 }
 
 #[test]
-fn batch_retries_keep_recoverable_executable_and_finish_only_after_placement() {
-    for extra_count in 1..=2 {
-        let (visited, failures) = explore(extra_count, false);
-        assert!(
-            failures.is_empty(),
-            "{visited}状態、最初の反例: {:?}",
-            failures.first()
-        );
+fn update_execution_keeps_recoverable_executable_and_never_mixes_on_rollback() {
+    for extra_count in 0..=2 {
+        for backup in [FileContent::Absent, FileContent::Original] {
+            for initial_extra in [FileContent::Absent, FileContent::Original] {
+                let mut extras = [FileContent::Absent; 2];
+                for slot in &mut extras[..extra_count] {
+                    *slot = initial_extra;
+                }
+                let initial = FsState {
+                    target: FileContent::Original,
+                    backup,
+                    extras,
+                    extra_backups: [FileContent::Absent; 2],
+                    extra_count,
+                };
+                let (runs, states, violations) = explore_all_outcomes(initial);
+                assert!(
+                    violations.is_empty(),
+                    "extra_count={extra_count} backup={backup:?} runs={runs} violations={violations:?}"
+                );
+                for crashed_state in states {
+                    let (_, _, restart_violations) = explore_all_outcomes(crashed_state);
+                    assert!(
+                        restart_violations.is_empty(),
+                        "再起動後違反: crashed={crashed_state:?} violations={restart_violations:?}"
+                    );
+                }
+            }
+        }
     }
-}
-
-#[test]
-fn batch_restart_preserves_recoverable_executable() {
-    let outcomes = (1..=2)
-        .map(|extra_count| {
-            let (visited, failures) = explore(extra_count, true);
-            (extra_count, visited, failures.first().copied())
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        outcomes.iter().all(|(_, _, failure)| failure.is_none()),
-        "{outcomes:?}"
-    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -249,7 +343,6 @@ enum Preparation {
     Download,
     StageExe,
     StageExtra,
-    WriteBatch,
     Launch,
     Complete,
 }
@@ -288,7 +381,6 @@ fn preparation_failures_keep_installed_executable() {
         let mut stops = vec![
             Preparation::Download,
             Preparation::StageExe,
-            Preparation::WriteBatch,
             Preparation::Launch,
             Preparation::Complete,
         ];
@@ -309,7 +401,6 @@ fn preparation_failures_keep_installed_executable() {
             let blocked = match stop {
                 Preparation::StageExe => Some("update.exe"),
                 Preparation::StageExtra => Some("extra.txt"),
-                Preparation::WriteBatch => Some("update.bat"),
                 _ => None,
             };
             if let Some(name) = blocked {
@@ -331,18 +422,22 @@ fn preparation_failures_keep_installed_executable() {
                 is_newer: true,
             };
             let mut reached_launch = false;
-            let result = prepare_update_with(&info, &installed, &work, |batch| {
-                reached_launch = true;
-                assert_eq!(batch, work.join("update.bat"));
-                assert_eq!(std::fs::read(work.join("update.exe"))?, b"new");
-                if zipped {
-                    assert_eq!(std::fs::read(work.join("extra.txt"))?, b"extra");
-                }
-                if stop == Preparation::Launch {
-                    anyhow::bail!("起動失敗");
-                }
-                Ok(())
-            });
+            let result =
+                prepare_update_with(&info, &installed, &work, |staged, target, dir, extras| {
+                    reached_launch = true;
+                    assert_eq!(staged, work.join("update.exe"));
+                    assert_eq!(target, installed);
+                    assert_eq!(dir, work);
+                    assert_eq!(std::fs::read(staged)?, b"new");
+                    if zipped {
+                        assert_eq!(extras.len(), 1);
+                        assert_eq!(std::fs::read(&extras[0])?, b"extra");
+                    }
+                    if stop == Preparation::Launch {
+                        anyhow::bail!("起動失敗");
+                    }
+                    Ok(())
+                });
             assert_eq!(result.is_ok(), stop == Preparation::Complete, "{stop:?}");
             assert_eq!(
                 reached_launch,
@@ -359,39 +454,4 @@ fn preparation_failures_keep_installed_executable() {
             assert_eq!(std::fs::read(&outside).unwrap(), b"unrelated");
         }
     }
-}
-
-#[test]
-fn batch_restart_preserves_recoverable_executable_in_cmd() {
-    let root = crate::test_helpers::TempDir::new("bounded_update_restart");
-    let work = root.join("work");
-    let install = root.join("install");
-    std::fs::create_dir(&work).unwrap();
-    std::fs::create_dir(&install).unwrap();
-    let target = install.join("gv.exe");
-    let backup = target.with_extension("exe.old");
-    let staged = work.join("update.exe");
-    let batch = work.join("update.bat");
-    std::fs::write(&backup, b"original").unwrap();
-    std::fs::write(&staged, b"new").unwrap();
-    let bytes = build_update_batch_bytes(&batch, &staged, &target, &[], u32::MAX).unwrap();
-    let script = String::from_utf8(bytes)
-        .unwrap()
-        .replace("pause >nul", "exit /b 17")
-        .replace("start \"\" ", "rem start \"\" ");
-    std::fs::write(&batch, script).unwrap();
-    let result = std::process::Command::new("cmd.exe")
-        .args(["/c"])
-        .arg(&batch)
-        .output()
-        .unwrap();
-    let usable = [&target, &backup]
-        .into_iter()
-        .any(|path| std::fs::read(path).is_ok_and(|bytes| bytes == b"original" || bytes == b"new"));
-    assert!(
-        usable,
-        "再実行後に有効な実行ファイルがない。終了コード: {:?}、出力: {}",
-        result.status.code(),
-        String::from_utf8_lossy(&result.stdout)
-    );
 }

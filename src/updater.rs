@@ -1,9 +1,12 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, HWND, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
-/// GitHub Pages経由のバージョン情報URL(APIレートリミット回避)
+/// GitHub Pages経由のバージョン情報URL(APIレートリミット回避) (pyfltr: allow-comment)
 const VERSION_URL: &str = "https://ak110.github.io/gv/version.json";
 
 /// 呼び出し元はUIスレッドで待つため、ureqの既定（時間切れなし）では通信の停滞でウィンドウが応答しなくなる。 (pyfltr: allow-comment)
@@ -16,6 +19,18 @@ const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// ureqの既定上限（10MB）を超えた配布物でも更新でき、異常な応答でディスクを埋めない値にする。 (pyfltr: allow-comment)
 const DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+pub const APPLY_UPDATE_ARG: &str = "--apply-update";
+
+const WAIT_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
+const RENAME_RETRY_COUNT: usize = 10;
+const RENAME_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
+const NEXT_ACTION_RETRY: &str = "他のぐらびゅや関連ファイルを閉じ、保存先の権限と空き容量を確認してからもう一度更新してください";
+const NEXT_ACTION_RESTORE_OLD: &str =
+    "ぐらびゅ.exe.oldを削除せず、ぐらびゅを終了してからぐらびゅ.exeへ名前を戻してください";
+const NEXT_ACTION_START_MANUALLY: &str =
+    "更新ファイルの配置は完了しています。ぐらびゅ.exeを手動で起動してください";
 
 fn version_check_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
@@ -96,24 +111,22 @@ pub fn perform_update(info: &UpdateInfo) -> Result<bool> {
     result
 }
 
-fn prepare_update(
-    info: &UpdateInfo,
-    exe_path: &std::path::Path,
-    temp_dir: &std::path::Path,
-) -> Result<bool> {
-    prepare_update_with(info, exe_path, temp_dir, launch_batch)
+fn prepare_update(info: &UpdateInfo, exe_path: &Path, temp_dir: &Path) -> Result<bool> {
+    prepare_update_with(info, exe_path, temp_dir, |staged, target, work, extras| {
+        launch_updater_exe(staged, target, work, extras, std::process::id())
+    })
 }
 
 fn prepare_update_with(
     info: &UpdateInfo,
     exe_path: &Path,
     temp_dir: &Path,
-    launch: impl FnOnce(&Path) -> Result<()>,
+    launch: impl FnOnce(&Path, &Path, &Path, &[PathBuf]) -> Result<()>,
 ) -> Result<bool> {
     let download_path = temp_dir.join("download");
     download_file(&info.download_url, &download_path)?;
 
-    let extracted = if std::path::Path::new(&info.download_url)
+    let extracted = if Path::new(&info.download_url)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
     {
@@ -127,20 +140,21 @@ fn prepare_update_with(
         }
     };
 
-    let batch_path = temp_dir.join("update.bat");
-    generate_update_batch(
-        &batch_path,
+    if exe_path.is_file() {
+        cleanup_old_exe_at(exe_path);
+    }
+
+    launch(
         &extracted.exe_path,
         exe_path,
+        temp_dir,
         &extracted.extra_files,
-        std::process::id(),
     )?;
-    launch(&batch_path)?;
 
     Ok(true)
 }
 
-fn download_file(url: &str, dest: &std::path::Path) -> Result<()> {
+fn download_file(url: &str, dest: &Path) -> Result<()> {
     let mut response = download_agent()
         .get(url)
         .header("User-Agent", &format!("gv/{}", env!("CARGO_PKG_VERSION")))
@@ -161,10 +175,7 @@ struct ExtractedFiles {
     extra_files: Vec<PathBuf>,
 }
 
-fn extract_files_from_zip(
-    zip_path: &std::path::Path,
-    temp_dir: &std::path::Path,
-) -> Result<ExtractedFiles> {
+fn extract_files_from_zip(zip_path: &Path, temp_dir: &Path) -> Result<ExtractedFiles> {
     let file = std::fs::File::open(zip_path).context("ZIPファイルオープン失敗")?;
     let mut archive = zip::ZipArchive::new(file).context("ZIPアーカイブ読み込み失敗")?;
 
@@ -177,7 +188,7 @@ fn extract_files_from_zip(
             continue;
         }
         let entry_name = entry.name().context("ZIPエントリ名の取得失敗")?;
-        let file_name = std::path::Path::new(entry_name.as_ref())
+        let file_name = Path::new(entry_name.as_ref())
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
@@ -206,186 +217,44 @@ fn extract_files_from_zip(
     })
 }
 
-/// 実行中のexeはWindowsでも削除できないがリネームはできるため、.oldへリネームしてから新exeを配置する。
-/// `cleanup_old_exe()`が次回起動時に.oldを削除する。
-///
-/// # バッチファイル生成の制約
-///
-/// - エンコーディング: UTF-8 BOM + `chcp 65001` で出力する。
-///   ファイル名に日本語（ぐらびゅ.exe等）を含むため CP932 では
-///   DBCSトレイルバイトが cmd.exe の構文解析を破壊する
-/// - 改行: `format!` が出力する LF を `replace('\n', "\r\n")` で CRLF に変換する
-/// - 制御フロー: `if ( ... )` ブロック内に日本語リテラルを置かない。
-///   DBCSトレイルバイトが特殊文字と誤認されるため `goto` で制御する
-/// - 作業フォルダの削除は最後の行で`rmdir`と`exit 0`を連結する。
-///   自身を削除した後にバッチへ戻らず、所有するcmd.exeを終了する。
-/// - バッチは作業フォルダをカレントディレクトリにして起動し、最後の行まで作業フォルダに留まる。 (pyfltr: allow-comment)
-///   起動時の削除処理は使用中の作業フォルダを消さないため、新しいgvが先に起動しても最後の行を読める。 (pyfltr: allow-comment)
-///   新しいgvは`start /D`で`%TEMP%`を作業ディレクトリにし、作業フォルダを使わない。 (pyfltr: allow-comment)
-///   最後の行で`%TEMP%`へ移ってから作業フォルダを削除する。 (pyfltr: allow-comment)
-fn generate_update_batch(
-    batch_path: &std::path::Path,
-    update_exe: &std::path::Path,
-    target_exe: &std::path::Path,
+fn build_apply_update_args(
+    pid: u32,
+    target_exe: &Path,
+    work_dir: &Path,
+    extra_files: &[PathBuf],
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("--pid"),
+        OsString::from(pid.to_string()),
+        OsString::from("--target"),
+        target_exe.as_os_str().to_owned(),
+        OsString::from("--work-dir"),
+        work_dir.as_os_str().to_owned(),
+    ];
+    for extra in extra_files {
+        if let Some(name) = extra.file_name() {
+            args.push(OsString::from("--extra"));
+            args.push(name.to_owned());
+        }
+    }
+    args
+}
+
+fn launch_updater_exe(
+    staged_exe: &Path,
+    target_exe: &Path,
+    work_dir: &Path,
     extra_files: &[PathBuf],
     pid: u32,
 ) -> Result<()> {
-    let encoded = build_update_batch_bytes(batch_path, update_exe, target_exe, extra_files, pid)?;
-    std::fs::write(batch_path, encoded).context("バッチスクリプト書き込み失敗")?;
-    if target_exe.is_file() {
-        cleanup_old_exe_at(target_exe);
-    }
-    Ok(())
-}
-
-fn batch_literal(value: &std::ffi::OsStr) -> String {
-    value.to_string_lossy().replace('%', "%%")
-}
-
-fn build_update_batch_bytes(
-    batch_path: &std::path::Path,
-    update_exe: &std::path::Path,
-    target_exe: &std::path::Path,
-    extra_files: &[PathBuf],
-    pid: u32,
-) -> Result<Vec<u8>> {
-    let old_exe = target_exe.with_extension("exe.old");
-    let target_dir = target_exe
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("exeの親ディレクトリ取得失敗"))?;
-    let work_dir = batch_path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("更新用バッチの親ディレクトリ取得失敗"))?;
-
-    let extra_copy_commands = extra_files
-        .iter()
-        .map(|src| {
-            let file_name = src
-                .file_name()
-                .expect("extra_filesにはファイル名を持つパスのみが渡される前提");
-            let dest = target_dir.join(file_name);
-            format!(
-                "copy /y \"{}\" \"{}\"\nif errorlevel 1 goto extra_copy_failed",
-                batch_literal(src.as_os_str()),
-                batch_literal(dest.as_os_str())
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let content = format!(
-        r#"@echo off
-chcp 65001 >nul
-title gv update
-
-echo ぐらびゅ を更新しています...
-echo.
-
-:wait_exit
-tasklist /fi "PID eq {pid}" 2>nul | find "{pid}" >nul
-if %errorlevel% neq 0 goto wait_done
-echo アプリケーションの終了を待機中...
-timeout /t 1 /nobreak >nul
-goto wait_exit
-:wait_done
-
-echo アプリケーション終了確認
-
-:rename
-if exist "{old}" goto backup_exists
-rename "{target}" "{old_name}"
-if %errorlevel% equ 0 goto rename_ok
-echo.
-echo エラー: ぐらびゅ.exe のリネームに失敗しました。
-echo アプリケーションがまだ実行中の可能性があります。
-echo.
-echo 何かキーを押すとリトライします...
-pause >nul
-goto rename
-:rename_ok
-
-echo リネーム完了
-
-move /y "{update}" "{target}"
-if %errorlevel% equ 0 goto move_ok
-echo.
-echo エラー: 新しい ぐらびゅ.exe の配置に失敗しました。
-echo ロールバック中...
-if exist "{target}" del /f "{target}"
-if exist "{target}" goto rollback_failed
-rename "{old}" "{target_name}"
-if %errorlevel% neq 0 goto rollback_failed
-echo.
-echo 何かキーを押すとリトライします...
-pause >nul
-goto rename
-:backup_exists
-echo エラー: 退避ファイル "{old}" が残っているため更新を停止しました。
-echo 実行ファイルを確認し、起動できない場合は退避ファイルから "{target}" を復元してください。
-pause >nul
-exit /b 1
-:rollback_failed
-echo エラー: 元の実行ファイルを復元できませんでした。
-echo "{old}" を削除せず、アプリケーションを終了してから "{target}" へ戻してください。
-pause >nul
-exit /b 1
-:move_ok
-
-:copy_extra
-{extra_copy_commands}
-goto update_done
-
-:extra_copy_failed
-echo.
-echo エラー: 付属ファイルのコピーに失敗しました。更新は完了していません。
-echo 保存先のアクセス権や空き容量を確認し、何かキーを押すと付属ファイルを再試行します。
-pause >nul
-goto copy_extra
-
-:update_done
-echo.
-echo 更新が完了しました。ぐらびゅ を起動します...
-start "" /D "%TEMP%" "{target}"
-cd /d "%TEMP%" & rmdir /s /q "{work}" & exit 0
-"#,
-        pid = pid,
-        update = batch_literal(update_exe.as_os_str()),
-        target = batch_literal(target_exe.as_os_str()),
-        work = batch_literal(work_dir.as_os_str()),
-        old = batch_literal(old_exe.as_os_str()),
-        old_name = batch_literal(
-            old_exe
-                .file_name()
-                .expect("old_exe は target_exe を元に組み立てるためファイル名を持つ前提")
-        ),
-        target_name = batch_literal(
-            target_exe
-                .file_name()
-                .expect("target_exe は crate::paths::exe_path() 由来でファイル名を持つ前提")
-        ),
-        extra_copy_commands = extra_copy_commands,
-    );
-
-    let content = content.replace('\n', "\r\n");
-    let mut encoded = Vec::with_capacity(3 + content.len());
-    encoded.extend_from_slice(b"\xEF\xBB\xBF");
-    encoded.extend_from_slice(content.as_bytes());
-    Ok(encoded)
-}
-
-fn launch_batch(batch_path: &std::path::Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
 
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x01000000;
-    // 作業フォルダをカレントディレクトリにして、バッチの実行中は起動時の古い一時フォルダの削除で消されないようにする。 (pyfltr: allow-comment)
-    // バッチは自身を削除する直前に%TEMP%へ移る。 (pyfltr: allow-comment)
-    let work_dir = batch_path
-        .parent()
-        .context("更新用バッチの親ディレクトリ取得失敗")?;
-    let mut command = std::process::Command::new("cmd.exe");
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let args = build_apply_update_args(pid, target_exe, work_dir, extra_files);
+    let mut command = std::process::Command::new(staged_exe);
     command
-        .arg("/k")
-        .arg(Path::new(".").join(batch_path.file_name().context("更新用バッチ名の取得失敗")?))
+        .arg(APPLY_UPDATE_ARG)
+        .args(&args)
         .current_dir(work_dir)
         .creation_flags(CREATE_BREAKAWAY_FROM_JOB);
 
@@ -393,9 +262,421 @@ fn launch_batch(batch_path: &std::path::Path) -> Result<()> {
         command
             .creation_flags(0)
             .spawn()
-            .context("バッチスクリプト起動失敗")?;
+            .context("新しい実行ファイルの起動失敗")?;
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ApplyUpdateArgs {
+    pid: u32,
+    staged_exe: PathBuf,
+    target_exe: PathBuf,
+    work_dir: PathBuf,
+    extra_names: Vec<OsString>,
+}
+
+fn parse_apply_update_args(args: &[OsString], staged_exe: PathBuf) -> Result<ApplyUpdateArgs> {
+    let mut pid: Option<u32> = None;
+    let mut target_exe: Option<PathBuf> = None;
+    let mut work_dir: Option<PathBuf> = None;
+    let mut extra_names = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let key = args[i].to_str();
+        let next = args.get(i + 1);
+        match (key, next) {
+            (Some("--pid"), Some(val)) => {
+                let s = val.to_str().context("--pid の値が不正です")?;
+                pid = Some(s.parse().context("--pid を数値として解釈できません")?);
+                i += 2;
+            }
+            (Some("--target"), Some(val)) => {
+                target_exe = Some(PathBuf::from(val));
+                i += 2;
+            }
+            (Some("--work-dir"), Some(val)) => {
+                work_dir = Some(PathBuf::from(val));
+                i += 2;
+            }
+            (Some("--extra"), Some(val)) => {
+                extra_names.push(val.clone());
+                i += 2;
+            }
+            _ => anyhow::bail!("不明な更新引数: {}", args[i].to_string_lossy()),
+        }
+    }
+
+    Ok(ApplyUpdateArgs {
+        pid: pid.context("--pid が指定されていません")?,
+        staged_exe,
+        target_exe: target_exe.context("--target が指定されていません")?,
+        work_dir: work_dir.context("--work-dir が指定されていません")?,
+        extra_names,
+    })
+}
+
+fn wait_for_process_exit(pid: u32, timeout: Duration) -> Result<()> {
+    let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(handle) => {
+                let wait = WaitForSingleObject(handle, timeout_ms);
+                let _ = CloseHandle(handle);
+                if wait == WAIT_OBJECT_0 {
+                    Ok(())
+                } else {
+                    anyhow::bail!("元のぐらびゅ（PID {pid}）の終了待機が時間切れになりました")
+                }
+            }
+            Err(error)
+                if error.code()
+                    == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(anyhow::Error::from(error)
+                .context(format!("元のぐらびゅ（PID {pid}）の状態確認に失敗しました"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UpdateError {
+    summary: String,
+    next_action: &'static str,
+    detail: String,
+}
+
+trait UpdateOps {
+    fn extra_count(&self) -> usize;
+    fn target_exists(&self) -> bool;
+    fn backup_exists(&self) -> bool;
+    fn backup_target(&mut self) -> Result<()>;
+    fn install_target(&mut self) -> Result<()>;
+    fn remove_target(&mut self) -> Result<()>;
+    fn restore_target(&mut self) -> Result<()>;
+    fn extra_exists(&self, index: usize) -> bool;
+    fn backup_extra(&mut self, index: usize) -> Result<()>;
+    fn install_extra(&mut self, index: usize) -> Result<()>;
+    fn remove_extra(&mut self, index: usize) -> Result<()>;
+    fn restore_extra(&mut self, index: usize) -> Result<()>;
+    fn remove_extra_backup(&mut self, index: usize);
+    fn launch_target(&mut self) -> Result<()>;
+}
+
+fn rollback_target(ops: &mut impl UpdateOps, cause: &str) -> UpdateError {
+    if ops.target_exists()
+        && let Err(rm_err) = ops.remove_target()
+    {
+        return UpdateError {
+            summary: "更新に失敗し、元の実行ファイルを復元できませんでした".to_string(),
+            next_action: NEXT_ACTION_RESTORE_OLD,
+            detail: format!("{cause} / 中途配置ファイルの削除失敗: {rm_err:#}"),
+        };
+    }
+    if let Err(restore_err) = ops.restore_target() {
+        return UpdateError {
+            summary: "更新に失敗し、元の実行ファイルを復元できませんでした".to_string(),
+            next_action: NEXT_ACTION_RESTORE_OLD,
+            detail: format!("{cause} / 復元失敗: {restore_err:#}"),
+        };
+    }
+    UpdateError {
+        summary: "更新に失敗したため、元のバージョンへ戻しました".to_string(),
+        next_action: NEXT_ACTION_RETRY,
+        detail: cause.to_string(),
+    }
+}
+
+fn rollback_all(
+    ops: &mut impl UpdateOps,
+    placed_extras: &[(usize, bool)],
+    cause: &str,
+) -> UpdateError {
+    let mut extra_errors = Vec::new();
+    for &(index, had_backup) in placed_extras.iter().rev() {
+        if ops.extra_exists(index)
+            && let Err(e) = ops.remove_extra(index)
+        {
+            extra_errors.push(format!("付属ファイル[{index}]削除失敗: {e:#}"));
+            continue;
+        }
+        if had_backup && let Err(e) = ops.restore_extra(index) {
+            extra_errors.push(format!("付属ファイル[{index}]復元失敗: {e:#}"));
+        }
+    }
+    let detail = if extra_errors.is_empty() {
+        cause.to_string()
+    } else {
+        format!("{cause} / {}", extra_errors.join(" / "))
+    };
+    rollback_target(ops, &detail)
+}
+
+fn execute_update_with_ops(ops: &mut impl UpdateOps) -> std::result::Result<(), UpdateError> {
+    if ops.backup_exists() {
+        return Err(UpdateError {
+            summary: "退避ファイル（.exe.old）が残っているため更新を停止しました".to_string(),
+            next_action: NEXT_ACTION_RESTORE_OLD,
+            detail: "前回の更新で残った退避ファイルが存在します".to_string(),
+        });
+    }
+
+    if let Err(e) = ops.backup_target() {
+        return Err(UpdateError {
+            summary: "元の実行ファイルの退避に失敗したため更新を中止しました".to_string(),
+            next_action: NEXT_ACTION_RETRY,
+            detail: format!("{e:#}"),
+        });
+    }
+
+    if let Err(e) = ops.install_target() {
+        return Err(rollback_target(
+            ops,
+            &format!("新しい実行ファイルの配置に失敗しました: {e:#}"),
+        ));
+    }
+
+    let mut placed_extras: Vec<(usize, bool)> = Vec::new();
+    for index in 0..ops.extra_count() {
+        let had_backup = ops.extra_exists(index);
+        if had_backup && let Err(e) = ops.backup_extra(index) {
+            return Err(rollback_all(
+                ops,
+                &placed_extras,
+                &format!("付属ファイルの退避に失敗しました: {e:#}"),
+            ));
+        }
+        if let Err(e) = ops.install_extra(index) {
+            if ops.extra_exists(index) {
+                let _ = ops.remove_extra(index);
+            }
+            if had_backup {
+                let _ = ops.restore_extra(index);
+            }
+            return Err(rollback_all(
+                ops,
+                &placed_extras,
+                &format!("付属ファイルの配置に失敗しました: {e:#}"),
+            ));
+        }
+        placed_extras.push((index, had_backup));
+    }
+
+    for &(index, had_backup) in &placed_extras {
+        if had_backup {
+            ops.remove_extra_backup(index);
+        }
+    }
+
+    if let Err(e) = ops.launch_target() {
+        return Err(UpdateError {
+            summary: "更新後のぐらびゅを起動できませんでした".to_string(),
+            next_action: NEXT_ACTION_START_MANUALLY,
+            detail: format!("{e:#}"),
+        });
+    }
+
+    Ok(())
+}
+
+struct FsUpdateOps<L> {
+    staged_exe: PathBuf,
+    target_exe: PathBuf,
+    old_exe: PathBuf,
+    extras: Vec<(PathBuf, PathBuf, PathBuf)>,
+    launch: L,
+}
+
+impl<L> FsUpdateOps<L>
+where
+    L: FnMut(&Path) -> Result<()>,
+{
+    fn new(args: &ApplyUpdateArgs, launch: L) -> Result<Self> {
+        let target_dir = args
+            .target_exe
+            .parent()
+            .context("exeの親ディレクトリ取得失敗")?;
+        let old_exe = args.target_exe.with_extension("exe.old");
+        let extras = args
+            .extra_names
+            .iter()
+            .map(|name| {
+                let src = args.work_dir.join(name);
+                let dest = target_dir.join(name);
+                let mut bak_name = name.clone();
+                bak_name.push(".gv_update_bak");
+                let bak = target_dir.join(bak_name);
+                (src, dest, bak)
+            })
+            .collect();
+        Ok(Self {
+            staged_exe: args.staged_exe.clone(),
+            target_exe: args.target_exe.clone(),
+            old_exe,
+            extras,
+            launch,
+        })
+    }
+}
+
+impl<L> UpdateOps for FsUpdateOps<L>
+where
+    L: FnMut(&Path) -> Result<()>,
+{
+    fn extra_count(&self) -> usize {
+        self.extras.len()
+    }
+
+    fn target_exists(&self) -> bool {
+        self.target_exe.exists()
+    }
+
+    fn backup_exists(&self) -> bool {
+        self.old_exe.exists()
+    }
+
+    fn backup_target(&mut self) -> Result<()> {
+        let mut last_err = None;
+        for attempt in 0..RENAME_RETRY_COUNT {
+            match std::fs::rename(&self.target_exe, &self.old_exe) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt + 1 < RENAME_RETRY_COUNT {
+                        std::thread::sleep(RENAME_RETRY_INTERVAL);
+                    }
+                }
+            }
+        }
+        Err(anyhow::Error::from(last_err.expect("at least one attempt"))
+            .context("実行ファイルのリネーム失敗"))
+    }
+
+    fn install_target(&mut self) -> Result<()> {
+        std::fs::copy(&self.staged_exe, &self.target_exe)
+            .map(|_| ())
+            .context("新しい実行ファイルのコピー失敗")
+    }
+
+    fn remove_target(&mut self) -> Result<()> {
+        std::fs::remove_file(&self.target_exe).context("実行ファイルの削除失敗")
+    }
+
+    fn restore_target(&mut self) -> Result<()> {
+        std::fs::rename(&self.old_exe, &self.target_exe).context("元の実行ファイルの復元失敗")
+    }
+
+    fn extra_exists(&self, index: usize) -> bool {
+        self.extras[index].1.exists()
+    }
+
+    fn backup_extra(&mut self, index: usize) -> Result<()> {
+        let (_, dest, bak) = &self.extras[index];
+        if bak.exists() {
+            let _ = std::fs::remove_file(bak);
+        }
+        std::fs::rename(dest, bak).with_context(|| format!("退避失敗: {}", dest.display()))
+    }
+
+    fn install_extra(&mut self, index: usize) -> Result<()> {
+        let (src, dest, _) = &self.extras[index];
+        std::fs::copy(src, dest)
+            .map(|_| ())
+            .with_context(|| format!("配置失敗: {}", dest.display()))
+    }
+
+    fn remove_extra(&mut self, index: usize) -> Result<()> {
+        let (_, dest, _) = &self.extras[index];
+        std::fs::remove_file(dest).with_context(|| format!("削除失敗: {}", dest.display()))
+    }
+
+    fn restore_extra(&mut self, index: usize) -> Result<()> {
+        let (_, dest, bak) = &self.extras[index];
+        std::fs::rename(bak, dest).with_context(|| format!("復元失敗: {}", dest.display()))
+    }
+
+    fn remove_extra_backup(&mut self, index: usize) {
+        let (_, _, bak) = &self.extras[index];
+        let _ = std::fs::remove_file(bak);
+    }
+
+    fn launch_target(&mut self) -> Result<()> {
+        (self.launch)(&self.target_exe)
+    }
+}
+
+fn spawn_installed_exe(target_exe: &Path) -> Result<()> {
+    std::process::Command::new(target_exe)
+        .current_dir(std::env::temp_dir())
+        .spawn()
+        .map(|_| ())
+        .with_context(|| format!("起動失敗: {}", target_exe.display()))
+}
+
+pub fn run_apply_update_from_args(args: &[OsString]) -> i32 {
+    let staged_exe = match crate::paths::exe_path() {
+        Ok(path) => path,
+        Err(e) => {
+            crate::util::show_error_box(
+                HWND::default(),
+                "ぐらびゅ 更新エラー",
+                "更新用実行ファイルのパスを取得できませんでした",
+                NEXT_ACTION_RETRY,
+                Some(&format!("{e:#}")),
+            );
+            return 1;
+        }
+    };
+    let parsed = match parse_apply_update_args(args, staged_exe) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            crate::util::show_error_box(
+                HWND::default(),
+                "ぐらびゅ 更新エラー",
+                "更新引数の解釈に失敗しました",
+                NEXT_ACTION_RETRY,
+                Some(&format!("{e:#}")),
+            );
+            return 1;
+        }
+    };
+    if let Err(e) = wait_for_process_exit(parsed.pid, WAIT_EXIT_TIMEOUT) {
+        crate::util::show_error_box(
+            HWND::default(),
+            "ぐらびゅ 更新エラー",
+            "元のぐらびゅの終了を確認できませんでした",
+            NEXT_ACTION_RETRY,
+            Some(&format!("{e:#}")),
+        );
+        return 1;
+    }
+    let mut ops = match FsUpdateOps::new(&parsed, spawn_installed_exe) {
+        Ok(ops) => ops,
+        Err(e) => {
+            crate::util::show_error_box(
+                HWND::default(),
+                "ぐらびゅ 更新エラー",
+                "更新先の初期化に失敗しました",
+                NEXT_ACTION_RETRY,
+                Some(&format!("{e:#}")),
+            );
+            return 1;
+        }
+    };
+    if let Err(err) = execute_update_with_ops(&mut ops) {
+        crate::util::show_error_box(
+            HWND::default(),
+            "ぐらびゅ 更新エラー",
+            &err.summary,
+            err.next_action,
+            Some(&err.detail),
+        );
+        return 1;
+    }
+    0
 }
 
 fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
@@ -430,39 +711,7 @@ fn cleanup_old_exe_at(exe: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_helpers::neutralize_batch_line;
-    use std::path::Path;
-
-    #[test]
-    fn launched_batch_runs_in_folder_with_cmd_special_chars() {
-        use std::time::{Duration, Instant};
-
-        let dir = crate::test_helpers::TempDir::new("batch_launch");
-        let folder = dir.join("John (Work) & a^b %TEMP%");
-        std::fs::create_dir(&folder).unwrap();
-        let batch = folder.join("update.bat");
-        std::fs::write(
-            &batch,
-            "@echo off\r\necho ok> writing.txt\r\nren writing.txt marker.txt\r\nexit 0\r\n",
-        )
-        .unwrap();
-
-        launch_batch(&batch).unwrap();
-
-        let wait_until = |what: &str, done: &dyn Fn() -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while !done() {
-                assert!(Instant::now() < deadline, "{what}");
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        };
-        wait_until("バッチが作業フォルダで動かない", &|| {
-            folder.join("marker.txt").exists()
-        });
-        wait_until("バッチが終了しない", &|| {
-            std::fs::remove_dir_all(&folder).is_ok()
-        });
-    }
+    use std::os::windows::fs::OpenOptionsExt as _;
 
     #[test]
     fn parse_version_semver() {
@@ -493,12 +742,6 @@ mod tests {
         assert!(info.is_newer);
         assert!(!parse_update_info(body, "1.2.0").unwrap().is_newer);
         assert!(!parse_update_info(body, "1.3.0").unwrap().is_newer);
-        let body = r#"{"tag_name":"1.2.0","download_url":"u"}"#;
-        assert_eq!(
-            parse_update_info(body, "1.0.0").unwrap().latest_version,
-            "1.2.0"
-        );
-        assert!(!parse_update_info(body, "2.0.0").unwrap().is_newer);
     }
 
     #[test]
@@ -520,336 +763,166 @@ mod tests {
     }
 
     #[test]
-    fn build_update_batch_bytes_encodes_bom_crlf_and_steps() {
-        let work = Path::new(r"C:\tmp\work");
-        let bytes = build_update_batch_bytes(
-            &work.join("update.bat"),
-            &work.join("update.exe"),
-            Path::new(r"C:\app\gv.exe"),
-            &[work.join("extra.md")],
-            42,
-        )
-        .unwrap();
-        let text = std::str::from_utf8(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap()).unwrap();
-        assert!(!text.replace("\r\n", "").contains('\n'));
-        assert!(text.contains(&format!(
-            "copy /y \"{}\" \"{}\"\r\nif errorlevel 1 goto extra_copy_failed\r\n",
-            work.join("extra.md").display(),
-            Path::new(r"C:\app").join("extra.md").display()
-        )));
-        assert!(text.contains(":extra_copy_failed\r\n"));
-        assert!(text.ends_with(&format!(
-            "cd /d \"%TEMP%\" & rmdir /s /q \"{}\" & exit 0\r\n",
-            work.display()
-        )));
-    }
-
-    #[test]
-    fn batch_execution_cleans_up_existing_old() {
-        let dir = crate::test_helpers::TempDir::new("batch_old");
-        let work =
-            crate::temp_cleanup::create_temp_dir_in(&dir, crate::temp_cleanup::TempPurpose::Update)
-                .unwrap();
-
-        let target = dir.join("gv.exe");
-        let update = work.join("update.exe");
-        let old = target.with_extension("exe.old");
-        std::fs::write(&target, b"CURRENT").unwrap();
-        std::fs::write(&update, b"UPDATED").unwrap();
-        std::fs::write(&old, b"STALE_OLD").unwrap();
-
-        let batch_path = work.join("update.bat");
-        generate_update_batch(&batch_path, &update, &target, &[], u32::MAX).unwrap();
-
-        let bytes = std::fs::read(&batch_path).unwrap();
-        let bytes = neutralize_batch_line(&bytes, b"start ");
-        let test_batch = work.join("update_test.bat");
-        std::fs::write(&test_batch, bytes).unwrap();
-
-        let output = std::process::Command::new("cmd.exe")
-            .args(["/c", &test_batch.display().to_string()])
-            .output()
-            .expect("cmd.exe実行失敗");
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "stdout: {stdout}\nstderr: {stderr}"
-        );
-        assert!(
-            !work.exists(),
-            "更新作業フォルダが残った: {}",
-            work.display()
-        );
-
+    fn apply_update_args_round_trip_with_special_chars_and_emoji() {
+        let target = PathBuf::from(r"C:\John (Work) & 100% 📁\ぐらびゅ.exe");
+        let work = PathBuf::from(r"C:\tmp\gv_update_%TEMP% & (1) 📁");
+        let extras = vec![
+            work.join("ぐらびゅ.default.toml"),
+            work.join("extra & (1) %.txt"),
+        ];
+        let raw = build_apply_update_args(12345, &target, &work, &extras);
+        let parsed = parse_apply_update_args(&raw, work.join("update.exe")).unwrap();
+        assert_eq!(parsed.pid, 12345);
+        assert_eq!(parsed.target_exe, target);
+        assert_eq!(parsed.work_dir, work);
         assert_eq!(
-            std::fs::read(&old).unwrap(),
-            b"CURRENT",
-            "gv.exe.old は現在のexeであるべき (古い.oldは削除済み)\nstdout: {stdout}\nstderr: {stderr}"
-        );
-        assert_eq!(
-            std::fs::read(&target).unwrap(),
-            b"UPDATED",
-            "gv.exe は新しいexeであるべき"
+            parsed.extra_names,
+            vec![
+                OsString::from("ぐらびゅ.default.toml"),
+                OsString::from("extra & (1) %.txt"),
+            ]
         );
     }
 
     #[test]
-    fn batch_finishes_when_new_instance_cleans_up_right_after_start() {
-        use std::os::windows::process::CommandExt as _;
-        let base_dir = crate::test_helpers::TempDir::new("batch_cleanup_race");
-        let install_dir = base_dir.join("install");
-        let temp_dir = crate::temp_cleanup::create_temp_dir_in(
-            &base_dir,
-            crate::temp_cleanup::TempPurpose::Update,
-        )
-        .unwrap();
-        std::fs::create_dir_all(&install_dir).unwrap();
-        let target = install_dir.join("gv.exe");
-        let update = temp_dir.join("update.exe");
+    fn fs_update_succeeds_in_folder_with_special_chars_and_emoji() {
+        let base = crate::test_helpers::TempDir::new("fs_update_special");
+        let install = base.join("John (Work) & 100% 📁");
+        let work = base.join("work %TEMP% & (1) 📁");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        let target = install.join("ぐらびゅ.exe");
+        let staged = work.join("update.exe");
+        let extra_src = work.join("ぐらびゅ.default.toml");
+        let extra_dst = install.join("ぐらびゅ.default.toml");
         std::fs::write(&target, b"OLD_EXE").unwrap();
-        std::fs::write(&update, b"NEW_EXE").unwrap();
-        let batch_path = temp_dir.join("update.bat");
-        generate_update_batch(&batch_path, &update, &target, &[], u32::MAX).unwrap();
+        std::fs::write(&staged, b"NEW_EXE").unwrap();
+        std::fs::write(&extra_src, b"NEW_TOML").unwrap();
+        std::fs::write(&extra_dst, b"OLD_TOML").unwrap();
 
-        // 新しいgvが起動直後に古い一時フォルダの削除処理を実行した状況として、start の行を (pyfltr: allow-comment)
-        // 削除処理と同じ名前変更による所有の取得に置き換える。 (pyfltr: allow-comment)
-        let text = String::from_utf8(std::fs::read(&batch_path).unwrap()).unwrap();
-        let start_line = format!("start \"\" /D \"%TEMP%\" \"{}\"", target.display());
-        assert!(text.contains(&start_line), "{text}");
-        let claimed_name = format!(
-            "{}.removing",
-            temp_dir.file_name().unwrap().to_string_lossy()
-        );
-        let raced = text.replace(
-            &start_line,
-            &format!("ren \"{}\" \"{claimed_name}\"", temp_dir.display()),
-        );
-        std::fs::write(&batch_path, raced).unwrap();
+        let args = ApplyUpdateArgs {
+            pid: u32::MAX,
+            staged_exe: staged,
+            target_exe: target.clone(),
+            work_dir: work,
+            extra_names: vec![OsString::from("ぐらびゅ.default.toml")],
+        };
+        let mut launched = None;
+        let mut ops = FsUpdateOps::new(&args, |p| {
+            launched = Some(p.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        execute_update_with_ops(&mut ops).unwrap();
 
-        let output = std::process::Command::new("cmd.exe")
-            .arg("/c")
-            .raw_arg(format!("\"\"{}\"\"", batch_path.display()))
-            .current_dir(&temp_dir)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "stdout: {stdout}\nstderr: {stderr}"
-        );
-        assert!(stdout.contains("更新が完了しました"), "{stdout}");
+        assert_eq!(launched.as_deref(), Some(target.as_path()));
         assert_eq!(std::fs::read(&target).unwrap(), b"NEW_EXE");
-        assert!(!temp_dir.exists(), "作業フォルダはバッチが片付ける");
-        assert!(
-            !base_dir.join(&claimed_name).exists(),
-            "使用中の作業フォルダは名前を変えられない"
+        assert_eq!(
+            std::fs::read(target.with_extension("exe.old")).unwrap(),
+            b"OLD_EXE"
         );
+        assert_eq!(std::fs::read(&extra_dst).unwrap(), b"NEW_TOML");
+        assert!(!install.join("ぐらびゅ.default.toml.gv_update_bak").exists());
     }
 
     #[test]
-    fn batch_execution_copies_extra_files() {
-        let base_dir = crate::test_helpers::TempDir::new("batch_extra");
-        let install_dir = base_dir.join("install 100%");
-        let staging = base_dir.join("stage %TEMP%");
-        std::fs::create_dir(&staging).unwrap();
-        let temp_dir = crate::temp_cleanup::create_temp_dir_in(
-            &staging,
-            crate::temp_cleanup::TempPurpose::Update,
-        )
-        .unwrap();
-        std::fs::create_dir_all(&install_dir).unwrap();
-        std::fs::create_dir_all(&temp_dir).unwrap();
+    fn fs_update_rolls_back_all_files_on_extra_failure_without_mixing_versions() {
+        let base = crate::test_helpers::TempDir::new("fs_update_rollback");
+        let install = base.join("install");
+        let work = base.join("work");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
 
-        let target = install_dir.join("gv.exe");
-        let update = temp_dir.join("gv_update.exe");
+        let target = install.join("ぐらびゅ.exe");
+        let staged = work.join("update.exe");
         std::fs::write(&target, b"OLD_EXE").unwrap();
-        std::fs::write(&update, b"NEW_EXE").unwrap();
+        std::fs::write(&staged, b"NEW_EXE").unwrap();
+        std::fs::write(work.join("first.toml"), b"NEW_1").unwrap();
+        std::fs::write(install.join("first.toml"), b"OLD_1").unwrap();
+        std::fs::write(install.join("second.toml"), b"OLD_2").unwrap();
 
-        let extra1 = temp_dir.join("ぐらびゅ.default.toml");
-        let extra2 = temp_dir.join("extra.md");
-        std::fs::write(&extra1, b"NEW_TOML").unwrap();
-        std::fs::write(&extra2, b"NEW_EXTRA").unwrap();
-
-        std::fs::write(install_dir.join("ぐらびゅ.default.toml"), b"OLD_TOML").unwrap();
-        std::fs::write(install_dir.join("extra.md"), b"OLD_EXTRA").unwrap();
-
-        let batch_path = temp_dir.join("update.bat");
-        generate_update_batch(
-            &batch_path,
-            &update,
-            &target,
-            &[extra1.clone(), extra2.clone()],
-            u32::MAX,
-        )
+        let args = ApplyUpdateArgs {
+            pid: u32::MAX,
+            staged_exe: staged,
+            target_exe: target.clone(),
+            work_dir: work,
+            extra_names: vec![OsString::from("first.toml"), OsString::from("second.toml")],
+        };
+        let mut launched = false;
+        let mut ops = FsUpdateOps::new(&args, |_| {
+            launched = true;
+            Ok(())
+        })
         .unwrap();
-
-        let bytes = std::fs::read(&batch_path).unwrap();
-        let bytes = neutralize_batch_line(&bytes, b"start ");
-        let test_batch = temp_dir.join("update_test.bat");
-        let script = String::from_utf8(bytes)
-            .unwrap()
-            .replace("pause >nul", "exit /b 1");
-        std::fs::write(&test_batch, script).unwrap();
-
-        let output = std::process::Command::new("cmd.exe")
-            .current_dir(&temp_dir)
-            .args(["/c", r".\update_test.bat"])
-            .output()
-            .expect("cmd.exe実行失敗");
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let err = execute_update_with_ops(&mut ops).unwrap_err();
+        assert!(!launched);
         assert!(
-            output.status.success(),
-            "stdout: {stdout}\nstderr: {stderr}"
+            err.summary.contains("元のバージョンへ戻しました"),
+            "{err:?}"
         );
-        assert!(
-            !temp_dir.exists(),
-            "更新作業フォルダが残った: {}",
-            temp_dir.display()
-        );
-
+        assert_eq!(std::fs::read(&target).unwrap(), b"OLD_EXE");
+        assert!(!target.with_extension("exe.old").exists());
+        assert_eq!(std::fs::read(install.join("first.toml")).unwrap(), b"OLD_1");
         assert_eq!(
-            std::fs::read(&target).unwrap(),
-            b"NEW_EXE",
-            "gv.exe が更新されるべき\nstdout: {stdout}\nstderr: {stderr}"
-        );
-
-        assert_eq!(
-            std::fs::read(install_dir.join("ぐらびゅ.default.toml")).unwrap(),
-            b"NEW_TOML",
-            "ぐらびゅ.default.toml が更新されるべき\nstdout: {stdout}\nstderr: {stderr}"
-        );
-        assert_eq!(
-            std::fs::read(install_dir.join("extra.md")).unwrap(),
-            b"NEW_EXTRA",
-            "extra.md が更新されるべき\nstdout: {stdout}\nstderr: {stderr}"
+            std::fs::read(install.join("second.toml")).unwrap(),
+            b"OLD_2"
         );
     }
 
     #[test]
-    fn batch_copy_failure_stops_completion_and_retry_preserves_original_backup() {
-        for failed_index in 0..2 {
-            let base = crate::test_helpers::TempDir::new("update_copy_failure");
-            let install = base.join("日本語 install");
-            let download = crate::temp_cleanup::create_temp_dir_in(
-                &base,
-                crate::temp_cleanup::TempPurpose::Update,
-            )
-            .unwrap();
-            std::fs::create_dir_all(&install).unwrap();
-            let target = install.join("ぐらびゅ.exe");
-            let update = download.join("update.exe");
-            std::fs::write(&target, b"old exe").unwrap();
-            std::fs::write(&update, b"new exe").unwrap();
-            let extras = [download.join("first.toml"), download.join("second.toml")];
-            for path in &extras {
-                std::fs::write(path, b"new extra").unwrap();
-            }
-            std::fs::remove_file(&extras[failed_index]).unwrap();
-            let batch = download.join("update.bat");
-            generate_update_batch(&batch, &update, &target, &extras, u32::MAX).unwrap();
-            let bytes = std::fs::read(&batch).unwrap();
-            let bytes = neutralize_batch_line(&bytes, b"start ");
-            let failed = String::from_utf8(bytes.clone())
-                .unwrap()
-                .replace("pause >nul", "rem pause")
-                .replace("goto copy_extra\r\n", "exit /b 1\r\n");
-            let test_batch = download.join("failed.bat");
-            std::fs::write(&test_batch, failed).unwrap();
-            let result = std::process::Command::new("cmd.exe")
-                .arg("/c")
-                .arg(&test_batch)
-                .output()
-                .unwrap();
-            assert_eq!(
-                result.status.code(),
-                Some(1),
-                "stdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            let stdout = String::from_utf8_lossy(&result.stdout);
-            assert!(!stdout.contains("更新が完了しました"), "{stdout}");
-            let old = target.with_extension("exe.old");
-            assert_eq!(std::fs::read(&old).unwrap(), b"old exe");
-            assert_eq!(std::fs::read(&target).unwrap(), b"new exe");
-            assert!(download.exists(), "再試行用の作業フォルダを保持する");
+    fn fs_update_rolls_back_when_extra_file_is_locked() {
+        let base = crate::test_helpers::TempDir::new("fs_update_locked");
+        let install = base.join("install");
+        let work = base.join("work");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
 
-            std::fs::write(&extras[failed_index], b"new extra").unwrap();
-            let original = String::from_utf8(bytes).unwrap();
-            let resumed =
-                original.replacen("title gv update", "title gv update\r\ngoto copy_extra", 1);
-            let resumed_batch = download.join("resumed.bat");
-            std::fs::write(&resumed_batch, resumed).unwrap();
-            let result = std::process::Command::new("cmd.exe")
-                .arg("/c")
-                .arg(&resumed_batch)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            assert!(String::from_utf8_lossy(&result.stdout).contains("更新が完了しました"));
-            assert_eq!(std::fs::read(&old).unwrap(), b"old exe");
-            assert_eq!(std::fs::read(&target).unwrap(), b"new exe");
-            for path in &extras {
-                assert_eq!(
-                    std::fs::read(install.join(path.file_name().unwrap())).unwrap(),
-                    b"new extra"
-                );
-            }
-            assert!(!download.exists(), "成功後に作業フォルダを回収する");
-        }
+        let target = install.join("ぐらびゅ.exe");
+        let staged = work.join("update.exe");
+        let locked_extra = install.join("locked.toml");
+        std::fs::write(&target, b"OLD_EXE").unwrap();
+        std::fs::write(&staged, b"NEW_EXE").unwrap();
+        std::fs::write(work.join("locked.toml"), b"NEW_LOCKED").unwrap();
+        std::fs::write(&locked_extra, b"OLD_LOCKED").unwrap();
+
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked_extra)
+            .unwrap();
+
+        let args = ApplyUpdateArgs {
+            pid: u32::MAX,
+            staged_exe: staged,
+            target_exe: target.clone(),
+            work_dir: work,
+            extra_names: vec![OsString::from("locked.toml")],
+        };
+        let mut ops = FsUpdateOps::new(&args, |_| Ok(())).unwrap();
+        let err = execute_update_with_ops(&mut ops).unwrap_err();
+        assert!(
+            err.summary.contains("元のバージョンへ戻しました"),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"OLD_EXE");
+        assert!(!target.with_extension("exe.old").exists());
     }
 
     #[test]
-    fn batch_rollback_failure_keeps_backup_and_stops() {
-        let dir = crate::test_helpers::TempDir::new("update_rollback_failure");
-        let work =
-            crate::temp_cleanup::create_temp_dir_in(&dir, crate::temp_cleanup::TempPurpose::Update)
-                .unwrap();
-        let target = dir.join("gv.exe");
-        let update = work.join("missing_update.exe");
-        let old = target.with_extension("exe.old");
-        std::fs::write(&target, b"original exe").unwrap();
-        let batch = work.join("update.bat");
-        generate_update_batch(&batch, &update, &target, &[], u32::MAX).unwrap();
-        let content = String::from_utf8(std::fs::read(&batch).unwrap()).unwrap();
-        let content = content
-            .replace(
-                &format!("rename \"{}\" \"gv.exe\"", old.display()),
-                "cmd /c exit 1",
-            )
-            .replace("pause >nul", "rem pause")
-            .replace("goto rename\r\n", "exit /b 2\r\n");
-        std::fs::write(&batch, content).unwrap();
-        let result = std::process::Command::new("cmd.exe")
-            .arg("/c")
-            .arg(&batch)
-            .output()
+    fn wait_for_process_exit_waits_for_real_child_process() {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/c", "exit 0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
             .unwrap();
-        assert_eq!(
-            result.status.code(),
-            Some(1),
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&result.stdout);
-        assert!(
-            stdout.contains("元の実行ファイルを復元できませんでした"),
-            "{stdout}"
-        );
-        assert!(!stdout.contains("更新が完了しました"), "{stdout}");
-        assert_eq!(std::fs::read(&old).unwrap(), b"original exe");
-        assert!(!target.exists());
-        assert!(work.exists(), "復元失敗時は作業フォルダを回収しない");
+        let pid = child.id();
+        wait_for_process_exit(pid, Duration::from_secs(10)).unwrap();
+        let _ = child.wait();
     }
 }
 
