@@ -90,8 +90,30 @@ mod tests {
     use super::*;
     use crate::app::test_support::TestApp;
     use crate::test_helpers::{
-        ExifEntry, ExifIfd, ExifValue, TempDir, encode_with_exif, exif_with_entries,
+        ExifEntry, ExifIfd, ExifValue, TempDir, create_1x1_png_with_text, encode_with_exif,
+        exif_with_entries,
     };
+
+    #[test]
+    fn image_info_includes_png_comments_before_and_after_image_data() {
+        let dir = TempDir::new("image_info_comments");
+        let path = dir.join("comments.png");
+        std::fs::write(&path, create_1x1_png_with_text()).unwrap();
+        let app = TestApp::new();
+        app.open_image_file(&path);
+        let text = app.with_app(AppWindow::build_image_info).unwrap();
+        app.destroy();
+        for comment in [
+            "Author: TestAuthor",
+            "Title: Landscape",
+            "Description: 山",
+            "Source: Camera",
+            "Comment: Sunrise",
+            "Location: 東京",
+        ] {
+            assert!(text.lines().any(|line| line == comment), "{text}");
+        }
+    }
 
     #[test]
     fn image_info_separates_only_exif() {

@@ -387,16 +387,33 @@ pub fn expected_oriented(src: &image::RgbaImage, orientation: u16) -> image::Rgb
 }
 
 pub fn create_1x1_png_with_text() -> Vec<u8> {
+    use png::text_metadata::{ITXtChunk, TEXtChunk, ZTXtChunk};
+
     let mut buf = Vec::new();
     {
         let mut encoder = png::Encoder::new(std::io::Cursor::new(&mut buf), 1, 1);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        let text_chunk =
-            png::text_metadata::TEXtChunk::new("Author".to_string(), "TestAuthor".to_string());
-        let _ = encoder.add_text_chunk(text_chunk.keyword, text_chunk.text);
+        encoder
+            .add_text_chunk("Author".into(), "TestAuthor".into())
+            .unwrap();
+        encoder
+            .add_ztxt_chunk("Title".into(), "Landscape".into())
+            .unwrap();
+        encoder
+            .add_itxt_chunk("Description".into(), "山".into())
+            .unwrap();
         let mut writer = encoder.write_header().unwrap();
         writer.write_image_data(&[255, 255, 255, 255]).unwrap();
+        writer
+            .write_text_chunk(&TEXtChunk::new("Source", "Camera"))
+            .unwrap();
+        writer
+            .write_text_chunk(&ZTXtChunk::new("Comment", "Sunrise"))
+            .unwrap();
+        writer
+            .write_text_chunk(&ITXtChunk::new("Location", "東京"))
+            .unwrap();
     }
     buf
 }

@@ -123,17 +123,18 @@ fn gps_to_decimal(exif: &exif::Exif, coord_tag: Tag, ref_tag: Tag) -> Option<f64
     let deg = rational_to_f64(rationals[0])?;
     let min = rational_to_f64(rationals[1])?;
     let sec = rational_to_f64(rationals[2])?;
-    let mut decimal = deg + min / 60.0 + sec / 3600.0;
-
-    if let Some(ref_field) = exif.get_field(ref_tag, In::PRIMARY) {
-        let ref_str = ref_field.display_value().to_string();
-        let ref_trimmed = ref_str.trim().trim_matches('"');
-        if ref_trimmed == "S" || ref_trimmed == "W" {
-            decimal = -decimal;
-        }
+    let decimal = deg + min / 60.0 + sec / 3600.0;
+    let exif::Value::Ascii(values) = &exif.get_field(ref_tag, In::PRIMARY)?.value else {
+        return None;
+    };
+    let [direction] = values.as_slice() else {
+        return None;
+    };
+    match (ref_tag, direction.as_slice()) {
+        (Tag::GPSLatitudeRef, b"N") | (Tag::GPSLongitudeRef, b"E") => Some(decimal),
+        (Tag::GPSLatitudeRef, b"S") | (Tag::GPSLongitudeRef, b"W") => Some(-decimal),
+        _ => None,
     }
-
-    Some(decimal)
 }
 
 #[cfg(test)]
@@ -244,14 +245,45 @@ mod tests {
 
     #[test]
     fn gps_decimal_conversion() {
-        assert_eq!(
-            read_fields(&gps_entries("N", "E")),
-            vec![field("GPS", "35.681236, 139.767125")]
-        );
-        assert_eq!(
-            read_fields(&gps_entries("S", "W")),
-            vec![field("GPS", "-35.681236, -139.767125")]
-        );
+        for (lat, lon, expected) in [
+            ("N", "E", "35.681236, 139.767125"),
+            ("S", "W", "-35.681236, -139.767125"),
+            ("N", "W", "35.681236, -139.767125"),
+            ("S", "E", "-35.681236, 139.767125"),
+        ] {
+            assert_eq!(
+                read_fields(&gps_entries(lat, lon)),
+                vec![field("GPS", expected)]
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_gps_direction_preserves_camera_only() {
+        for (tag, invalid) in [
+            (GPS_LATITUDE_REF, None),
+            (GPS_LONGITUDE_REF, None),
+            (GPS_LATITUDE_REF, Some("W")),
+            (GPS_LONGITUDE_REF, Some("N")),
+            (GPS_LATITUDE_REF, Some("X")),
+            (GPS_LONGITUDE_REF, Some("E\0W")),
+        ] {
+            let mut entries = gps_entries("N", "E");
+            entries.retain(|entry| entry.tag != tag);
+            if let Some(value) = invalid {
+                entries.push(ExifEntry::new(ExifIfd::Gps, tag, ExifValue::Ascii(value)));
+            }
+            entries.push(ExifEntry::new(
+                ExifIfd::Primary,
+                MODEL,
+                ExifValue::Ascii("TestCam"),
+            ));
+            assert_eq!(
+                read_fields(&entries),
+                vec![field("カメラ", "TestCam")],
+                "tag={tag} invalid={invalid:?}"
+            );
+        }
     }
 
     #[test]

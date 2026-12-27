@@ -78,9 +78,10 @@ impl ImageDecoder for StandardDecoder {
 impl StandardDecoder {
     fn read_png_text_chunks(data: &[u8]) -> Vec<String> {
         let decoder = png::Decoder::new(Cursor::new(data));
-        let Ok(reader) = decoder.read_info() else {
+        let Ok(mut reader) = decoder.read_info() else {
             return Vec::new();
         };
+        let _ = reader.finish();
         let info = reader.info();
         let mut texts = Vec::new();
 
@@ -167,7 +168,12 @@ mod tests {
         let decoder = StandardDecoder::new();
         let meta = decoder.metadata(&png_data, "test.png").unwrap();
         assert!(meta.format.contains("Png"), "{}", meta.format);
-        assert_eq!(meta.comments, ["Author: TestAuthor"]);
+        assert_eq!(meta.comments.len(), 6);
+        assert!(
+            meta.comments
+                .iter()
+                .any(|text| text == "Author: TestAuthor")
+        );
     }
 
     #[test]
