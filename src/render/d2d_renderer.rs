@@ -846,14 +846,16 @@ impl TargetResources {
                 img_height,
             );
 
-            let rect_outer = D2D_RECT_F {
-                left,
-                top,
-                right,
-                bottom,
+            let hs = HANDLE_DRAW_SIZE * ui_scale;
+            let compact = (right - left).min(bottom - top) <= 4.0 * hs;
+            let outline = |offset: f32| D2D_RECT_F {
+                left: left - offset,
+                top: top - offset,
+                right: right + offset,
+                bottom: bottom + offset,
             };
 
-            if let Ok(black_brush) = self.render_target.CreateSolidColorBrush(
+            let Ok(black_brush) = self.render_target.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
                     r: 0.0,
                     g: 0.0,
@@ -861,14 +863,15 @@ impl TargetResources {
                     a: 0.8,
                 },
                 None,
-            ) {
-                self.render_target.DrawRectangle(
-                    std::ptr::from_ref(&rect_outer),
-                    &black_brush,
-                    2.0 * ui_scale,
-                    None,
-                );
-            }
+            ) else {
+                return;
+            };
+            self.render_target.DrawRectangle(
+                &outline(if compact { ui_scale } else { 0.0 }),
+                &black_brush,
+                2.0 * ui_scale,
+                None,
+            );
 
             if let Ok(white_brush) = self.render_target.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
@@ -880,17 +883,35 @@ impl TargetResources {
                 None,
             ) {
                 self.render_target.DrawRectangle(
-                    std::ptr::from_ref(&rect_outer),
+                    &outline(if compact { 1.5 * ui_scale } else { 0.0 }),
                     &white_brush,
                     1.0 * ui_scale,
                     None,
                 );
 
                 let handles = selection::handle_positions(sel_rect);
-                let hs = HANDLE_DRAW_SIZE * ui_scale;
                 for (_kind, hx, hy) in &handles {
                     let (sx, sy) =
                         selection::image_to_screen(*hx, *hy, draw_rect, img_width, img_height);
+                    // 小さい選択範囲では、つまみを当たり判定の外側半分に収める。 (pyfltr: allow-comment)
+                    let (sx, sy, hs) = if compact {
+                        let offset = |value, start, end| {
+                            if value == start {
+                                -hs / 2.0
+                            } else if value == end {
+                                hs / 2.0
+                            } else {
+                                0.0
+                            }
+                        };
+                        (
+                            sx + offset(*hx, sel_rect.x, sel_rect.right()),
+                            sy + offset(*hy, sel_rect.y, sel_rect.bottom()),
+                            hs / 2.0,
+                        )
+                    } else {
+                        (sx, sy, hs)
+                    };
                     let handle_rect = D2D_RECT_F {
                         left: sx - hs,
                         top: sy - hs,
@@ -899,6 +920,19 @@ impl TargetResources {
                     };
                     self.render_target
                         .FillRectangle(std::ptr::from_ref(&handle_rect), &white_brush);
+                    if compact {
+                        self.render_target.DrawRectangle(
+                            &D2D_RECT_F {
+                                left: handle_rect.left + ui_scale / 2.0,
+                                top: handle_rect.top + ui_scale / 2.0,
+                                right: handle_rect.right - ui_scale / 2.0,
+                                bottom: handle_rect.bottom - ui_scale / 2.0,
+                            },
+                            &black_brush,
+                            ui_scale,
+                            None,
+                        );
+                    }
                 }
             }
         }
@@ -1103,6 +1137,24 @@ mod tests {
                 }
             }
             renderer.update_layout(LayoutChange::ToggleMargin);
+        }
+    }
+
+    #[test]
+    fn small_selection_keeps_inside_pixels_and_contrasts_with_background() {
+        let window = HiddenWindow::new();
+        let mut renderer = D2DRenderer::new(window.0, &DisplayConfig::default()).unwrap();
+        renderer.update_layout(LayoutChange::ZoomReset);
+        renderer.resize(100, 100).unwrap();
+        let selection = PixelRect::from_two_points(43, 43, 57, 57);
+        for color in [0, 255] {
+            let image = crate::test_helpers::solid_image(100, 100, [color, color, color, 255]);
+            renderer.image_changed();
+            renderer.draw(Some(&image), Some(&selection)).unwrap();
+            for x in [43, 50, 56] {
+                assert_eq!(renderer.drawn_pixel(x, 43), [color; 3]);
+            }
+            assert!((35..43).any(|y| renderer.drawn_pixel(46, y)[0].abs_diff(color) >= 100));
         }
     }
 
