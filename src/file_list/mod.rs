@@ -56,10 +56,8 @@ impl FileList {
         Arc::clone(&self.registry)
     }
 
-    pub fn populate_from_folder(&mut self, folder: &Path) -> Result<()> {
-        self.files.clear();
-        self.current_index = None;
-
+    pub fn collect_folder_entries(&self, folder: &Path) -> Result<Vec<FileInfo>> {
+        let mut files = Vec::new();
         let entries = std::fs::read_dir(folder)?;
         for entry in entries.flatten() {
             let path = entry.path();
@@ -70,19 +68,26 @@ impl FileList {
                 && self.registry.is_image_extension(name)
                 && let Ok(info) = FileInfo::from_path(&path)
             {
-                self.files.push(info);
+                files.push(info);
             }
         }
+        let order = self.sort_order;
+        files.sort_by(|a, b| order.compare(a, b));
+        Ok(files)
+    }
 
-        self.sort(self.sort_order);
+    #[cfg(test)]
+    pub fn populate_from_folder(&mut self, folder: &Path) -> Result<()> {
+        let files = self.collect_folder_entries(folder)?;
+        self.files = files;
+        self.current_index = None;
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn populate_single(&mut self, path: &Path) -> Result<()> {
-        self.files.clear();
-        self.current_index = None;
-
         let info = FileInfo::from_path(path)?;
+        self.files.clear();
         self.files.push(info);
         self.current_index = Some(0);
         Ok(())
@@ -241,6 +246,7 @@ impl FileList {
             .is_some_and(|f| f.source.is_pending_container())
     }
 
+    #[cfg(test)]
     pub fn has_pending(&self) -> bool {
         self.files.iter().any(|f| f.source.is_pending_container())
     }

@@ -35,7 +35,166 @@ use self::utils::{
 pub(crate) struct BookmarkSnapshot {
     pub entries: Vec<FileSource>,
     pub index: Option<usize>,
-    pub expanded_pending: bool,
+}
+
+struct PreparedOpen {
+    files: Vec<crate::file_info::FileInfo>,
+    zip_buffers: HashMap<PathBuf, ZipBuffer>,
+    archive_temp_dirs: Vec<types::ExtractedDirectory>,
+    container_states: HashMap<PathBuf, ContainerState>,
+    errors: Vec<String>,
+    sort_files: bool,
+}
+
+impl PreparedOpen {
+    fn new(sort_files: bool) -> Self {
+        Self {
+            files: Vec::new(),
+            zip_buffers: HashMap::new(),
+            archive_temp_dirs: Vec::new(),
+            container_states: HashMap::new(),
+            errors: Vec::new(),
+            sort_files,
+        }
+    }
+
+    fn has_openable_image(&self) -> bool {
+        self.files.iter().any(|f| !f.source.is_pending_container())
+    }
+
+    fn integrate_container(&mut self, result: ContainerResult) -> bool {
+        let file_entries = Document::build_container_entries(&result);
+        match result {
+            ContainerResult::Error { path, error } => {
+                self.errors.push(format!("{}: {error}", path.display()));
+                return false;
+            }
+            ContainerResult::Pdf { path, page_count } => {
+                if page_count == 0 {
+                    return false;
+                }
+                self.container_states.insert(path, ContainerState::Expanded);
+            }
+            ContainerResult::Zip {
+                path,
+                buffer,
+                entries,
+            } => {
+                if entries.is_empty() {
+                    return false;
+                }
+                self.zip_buffers.insert(path.clone(), buffer);
+                self.container_states.insert(path, ContainerState::Expanded);
+            }
+            ContainerResult::TempExtracted {
+                path,
+                temp_dir,
+                entries,
+            } => {
+                if entries.is_empty() {
+                    return false;
+                }
+                self.archive_temp_dirs.push(temp_dir);
+                self.container_states.insert(path, ContainerState::Expanded);
+            }
+        }
+        let added = !file_entries.is_empty();
+        self.files.extend(file_entries);
+        added
+    }
+
+    fn push_pending_container(&mut self, path: PathBuf) {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let (file_size, modified) =
+            std::fs::metadata(&path).map_or((0, std::time::SystemTime::UNIX_EPOCH), |m| {
+                (
+                    m.len(),
+                    m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                )
+            });
+        self.files.push(crate::file_info::FileInfo {
+            source: FileSource::PendingContainer {
+                container_path: path.clone(),
+            },
+            file_name,
+            file_size,
+            modified,
+            marked: false,
+            load_failed: false,
+        });
+        self.container_states.insert(path, ContainerState::Pending);
+    }
+}
+
+struct BookmarkSelection {
+    entries: Vec<FileSource>,
+    index: usize,
+    candidates: Vec<FileSource>,
+}
+
+impl BookmarkSelection {
+    fn from_data(data: &crate::bookmark::BookmarkData) -> Self {
+        let candidates = data.entries.iter().skip(data.index).cloned().collect();
+        Self {
+            entries: data.entries.clone(),
+            index: data.index,
+            candidates,
+        }
+    }
+
+    fn preferred_containers(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for source in &self.candidates {
+            match source {
+                FileSource::File(_) => break,
+                FileSource::ArchiveEntry { archive: path, .. }
+                | FileSource::PdfPage { pdf_path: path, .. }
+                | FileSource::PendingContainer {
+                    container_path: path,
+                } => {
+                    if path.exists() && !out.contains(path) {
+                        out.push(path.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn select_in(&self, file_list: &mut FileList) {
+        let target = self.candidates.iter().find_map(|source| {
+            let files = file_list.files();
+            match source {
+                FileSource::File(_) => {
+                    let earlier = self.entries[..self.index.min(self.entries.len())]
+                        .iter()
+                        .filter(|s| *s == source)
+                        .count();
+                    files
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, f)| &f.source == source)
+                        .nth(earlier)
+                        .map(|(index, _)| index)
+                }
+                FileSource::PendingContainer { container_path } => files.iter().position(|f| {
+                    f.source.bookmark_container_key().as_ref() == Some(container_path)
+                }),
+                _ => files
+                    .iter()
+                    .position(|f| FileList::source_matches(&f.source, source)),
+            }
+        });
+        if let Some(index) = target {
+            file_list.navigate(Navigation::To(index));
+        } else if file_list.len() > 0 {
+            file_list.navigate(Navigation::Last);
+        }
+    }
 }
 
 type ExpandFn = Arc<dyn Fn(&Path) -> ContainerResult + Send + Sync>;
@@ -467,25 +626,36 @@ impl Document {
             return self.open_archive(&path);
         }
 
-        self.reset_document_state();
-
-        if let Some(folder) = path.parent() {
-            self.file_list.populate_from_folder(folder)?;
-            self.file_list.set_current_by_path(&path);
-            let _ = self.event_sender.send(DocumentEvent::FileListChanged);
-        }
-
-        self.load_current();
-        Ok(())
+        let Some(folder) = path.parent() else {
+            return self.open_single(&path);
+        };
+        let mut prepared = PreparedOpen::new(false);
+        prepared.files = self.file_list.collect_folder_entries(folder)?;
+        self.commit_open(
+            prepared,
+            "画像ファイルが存在しない",
+            "読み込みに失敗",
+            |file_list| {
+                if !file_list.set_current_by_path(&path) && file_list.len() > 0 {
+                    file_list.navigate(Navigation::To(0));
+                }
+            },
+        )
     }
 
     pub fn open_single(&mut self, path: &Path) -> Result<()> {
         let path = Self::canonicalize(path)?;
-        self.reset_document_state();
-        self.file_list.populate_single(&path)?;
-        let _ = self.event_sender.send(DocumentEvent::FileListChanged);
-        self.load_current();
-        Ok(())
+        let info = crate::file_info::FileInfo::from_path(&path)?;
+        let mut prepared = PreparedOpen::new(false);
+        prepared.files.push(info);
+        self.commit_open(
+            prepared,
+            "画像ファイルが存在しない",
+            "読み込みに失敗",
+            |file_list| {
+                file_list.navigate(Navigation::To(0));
+            },
+        )
     }
 
     fn open_bookmark(&mut self, bookmark_path: &Path) -> Result<()> {
@@ -521,13 +691,17 @@ impl Document {
     }
 
     pub fn open_containers(&mut self, paths: &[PathBuf]) -> Result<()> {
-        self.reset_document_state();
-
-        let errors = self.process_and_integrate_containers(paths);
-        self.finish_open(
-            errors,
+        let mut prepared = PreparedOpen::new(true);
+        self.prepare_containers(paths, &[], &mut prepared);
+        self.commit_open(
+            prepared,
             "コンテナ内に画像ファイルが存在しない",
             "全てのコンテナの読み込みに失敗",
+            |file_list| {
+                if file_list.len() > 0 {
+                    file_list.navigate(Navigation::To(0));
+                }
+            },
         )
     }
 
@@ -557,8 +731,7 @@ impl Document {
 
         sort_paths_natural(&mut filtered_inputs);
 
-        self.reset_document_state();
-
+        let mut prepared = PreparedOpen::new(true);
         let mut toplevel_containers: Vec<PathBuf> = Vec::new();
         let mut folder_containers: Vec<PathBuf> = Vec::new();
         let mut bookmarks: Vec<PathBuf> = Vec::new();
@@ -573,7 +746,7 @@ impl Document {
                         && self.file_list.registry().is_image_extension(name)
                         && let Ok(info) = crate::file_info::FileInfo::from_path(&entry_path)
                     {
-                        self.file_list.push(info);
+                        prepared.files.push(info);
                     }
                 }
             } else if crate::bookmark::is_bookmark_file(path) {
@@ -584,20 +757,21 @@ impl Document {
                 && self.file_list.registry().is_image_extension(name)
                 && let Ok(info) = crate::file_info::FileInfo::from_path(path)
             {
-                self.file_list.push(info);
+                prepared.files.push(info);
             }
         }
 
+        let mut loaded_bookmarks: Vec<crate::bookmark::BookmarkData> = Vec::new();
         for bm_path in &bookmarks {
             let is_archive = |p: &Path| self.archive_manager.is_archive(p);
             if let Ok(data) = crate::bookmark::load_bookmark_from_path(bm_path, &is_archive) {
-                for source in data.entries {
+                for source in &data.entries {
                     match source {
                         FileSource::File(path) => {
                             if path.exists()
-                                && let Ok(info) = crate::file_info::FileInfo::from_path(&path)
+                                && let Ok(info) = crate::file_info::FileInfo::from_path(path)
                             {
-                                self.file_list.push(info);
+                                prepared.files.push(info);
                             }
                         }
                         FileSource::ArchiveEntry { archive: path, .. }
@@ -605,148 +779,131 @@ impl Document {
                         | FileSource::PendingContainer {
                             container_path: path,
                         } => {
-                            if !toplevel_containers.contains(&path)
-                                && !folder_containers.contains(&path)
+                            if path.exists()
+                                && !toplevel_containers.contains(path)
+                                && !folder_containers.contains(path)
                             {
-                                toplevel_containers.push(path);
+                                toplevel_containers.push(path.clone());
                             }
                         }
                     }
                 }
+                loaded_bookmarks.push(data);
             }
         }
+
+        let single_selection = (bookmarks.len() == 1 && loaded_bookmarks.len() == 1)
+            .then(|| BookmarkSelection::from_data(&loaded_bookmarks[0]));
+        let preferred = single_selection
+            .as_ref()
+            .map(BookmarkSelection::preferred_containers)
+            .unwrap_or_default();
 
         sort_paths_natural(&mut toplevel_containers);
         let mut containers: Vec<PathBuf> = toplevel_containers;
         containers.extend(folder_containers);
 
-        let errors = self.process_and_integrate_containers(&containers);
-        self.finish_open(errors, "画像ファイルが存在しない", "読み込みに失敗")
+        self.prepare_containers(&containers, &preferred, &mut prepared);
+        self.commit_open(
+            prepared,
+            "画像ファイルが存在しない",
+            "読み込みに失敗",
+            |file_list| {
+                if let Some(selection) = &single_selection {
+                    selection.select_in(file_list);
+                } else if file_list.len() > 0 {
+                    file_list.navigate(Navigation::To(0));
+                }
+            },
+        )
     }
 
-    fn finish_open(
+    fn commit_open(
         &mut self,
-        errors: Vec<String>,
+        prepared: PreparedOpen,
         empty_message: &str,
         all_failed_message: &str,
+        select_initial: impl FnOnce(&mut FileList),
     ) -> Result<()> {
-        if self.file_list.len() == 0 {
-            if errors.is_empty() {
+        if !prepared.has_openable_image() {
+            if prepared.errors.is_empty() {
                 anyhow::bail!("{empty_message}");
             }
-            anyhow::bail!("{all_failed_message}:\n{}", errors.join("\n"));
+            anyhow::bail!("{all_failed_message}:\n{}", prepared.errors.join("\n"));
         }
-        if !errors.is_empty() {
+
+        self.reset_document_state();
+
+        self.zip_buffers
+            .write()
+            .expect("zip_buffers lock poisoned")
+            .extend(prepared.zip_buffers);
+        self.archive_temp_dirs.extend(prepared.archive_temp_dirs);
+        self.container_states = prepared.container_states;
+        for info in prepared.files {
+            self.file_list.push(info);
+        }
+        if prepared.sort_files {
+            self.file_list.sort_current();
+        }
+        select_initial(&mut self.file_list);
+
+        if !prepared.errors.is_empty() {
             let notice = ErrorNotice::new(
-                format!("{}件のコンテナを開けませんでした", errors.len()),
+                format!("{}件のコンテナを開けませんでした", prepared.errors.len()),
                 PARTIAL_OPEN_ACTION,
             )
-            .with_detail(errors.join(" / "));
+            .with_detail(prepared.errors.join(" / "));
             let _ = self.event_sender.send(DocumentEvent::Error(notice));
         }
 
-        self.file_list.sort_current();
-
-        if self.file_list.len() > 0 {
-            self.file_list.navigate(Navigation::To(0));
-        }
         let _ = self.event_sender.send(DocumentEvent::FileListChanged);
-
         self.sync_background_expansion(None);
-
         self.load_current();
         Ok(())
     }
 
-    fn process_and_integrate_containers(&mut self, paths: &[PathBuf]) -> Vec<String> {
+    fn prepare_containers(
+        &self,
+        paths: &[PathBuf],
+        preferred: &[PathBuf],
+        prepared: &mut PreparedOpen,
+    ) {
         if paths.is_empty() {
-            return Vec::new();
+            return;
         }
 
-        let mut errors: Vec<String> = Vec::new();
+        let mut tried: HashSet<PathBuf> = HashSet::new();
+        let mut expanded_any = false;
 
-        let result = process_single_container(&paths[0], &self.archive_manager, Self::is_pdf);
-        match result {
-            ContainerResult::Error { path, error } => {
-                errors.push(format!("{}: {error}", path.display()));
+        for path in preferred {
+            if !paths.contains(path) || !tried.insert(path.clone()) {
+                continue;
             }
-            result => {
-                self.integrate_container_result(result);
+            let result = process_single_container(path, &self.archive_manager, Self::is_pdf);
+            if prepared.integrate_container(result) {
+                expanded_any = true;
+                break;
             }
         }
 
-        for path in &paths[1..] {
-            let file_name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string();
-            let (file_size, modified) =
-                std::fs::metadata(path).map_or((0, std::time::SystemTime::UNIX_EPOCH), |m| {
-                    (
-                        m.len(),
-                        m.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
-                    )
-                });
-            let info = crate::file_info::FileInfo {
-                source: FileSource::PendingContainer {
-                    container_path: path.clone(),
-                },
-                file_name,
-                file_size,
-                modified,
-                marked: false,
-                load_failed: false,
-            };
-            self.file_list.push(info);
-            self.container_states
-                .insert(path.clone(), ContainerState::Pending);
-        }
-
-        errors
-    }
-
-    fn integrate_container_result(&mut self, result: ContainerResult) {
-        let file_entries = Self::build_container_entries(&result);
-        match result {
-            ContainerResult::Error { .. } => {}
-            ContainerResult::Pdf { path, page_count } => {
-                if page_count == 0 {
-                    return;
+        if !expanded_any {
+            for path in paths {
+                if !tried.insert(path.clone()) {
+                    continue;
                 }
-                self.container_states
-                    .insert(path.clone(), ContainerState::Expanded);
-            }
-            ContainerResult::Zip {
-                path,
-                buffer,
-                entries,
-            } => {
-                if entries.is_empty() {
-                    return;
+                let result = process_single_container(path, &self.archive_manager, Self::is_pdf);
+                let ok = prepared.integrate_container(result);
+                if ok || prepared.has_openable_image() {
+                    break;
                 }
-                self.zip_buffers
-                    .write()
-                    .expect("zip_buffers lock poisoned")
-                    .insert(path.clone(), buffer);
-                self.container_states
-                    .insert(path.clone(), ContainerState::Expanded);
-            }
-            ContainerResult::TempExtracted {
-                path,
-                temp_dir,
-                entries,
-            } => {
-                if entries.is_empty() {
-                    return;
-                }
-                self.archive_temp_dirs.push(temp_dir);
-                self.container_states
-                    .insert(path.clone(), ContainerState::Expanded);
             }
         }
-        for info in file_entries {
-            self.file_list.push(info);
+
+        for path in paths {
+            if !tried.contains(path) {
+                prepared.push_pending_container(path.clone());
+            }
         }
     }
 
@@ -971,61 +1128,20 @@ impl Document {
         }
     }
 
-    pub fn expand_all_pending_sync(&mut self) {
-        self.expansion.cancel_and_advance();
-        let intent = self.pending_navigation_intent.take();
-
-        while self.file_list.has_pending() {
-            let pending = self
-                .file_list
-                .files()
-                .iter()
-                .enumerate()
-                .find(|(_, f)| f.source.is_pending_container());
-            let Some((idx, file)) = pending else { break };
-            let container_path = match &file.source {
-                FileSource::PendingContainer { container_path } => container_path.clone(),
-                _ => break,
-            };
-            if matches!(
-                self.container_states.get(&container_path),
-                Some(ContainerState::Expanded)
-            ) {
-                self.file_list.remove_at(idx);
-                continue;
-            }
-            self.container_states
-                .insert(container_path.clone(), ContainerState::InFlight);
-            let result =
-                process_single_container(&container_path, &self.archive_manager, Self::is_pdf);
-            let direction = match &intent {
-                Some((path, direction)) if *path == container_path => *direction,
-                _ => NavigationDirection::Forward,
-            };
-            let _ = self.apply_container_result(idx, &container_path, result, direction);
-        }
-
-        self.file_list.clear_failed();
-        if intent.is_some() {
-            self.prefetch_coord.invalidate();
-            self.load_current();
-        } else if let Some(center) = self.file_list.current_index() {
-            self.prefetch_coord.invalidate_and_reschedule(
-                center,
-                self.file_list.files(),
-                &self.persistent_filter,
+    #[cfg(test)]
+    pub(crate) fn wait_background_expansion_for_test(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while self.file_list.has_pending() || self.expansion.active.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "背景展開の完了待ちがタイムアウトしました"
             );
-        } else {
-            self.prefetch_coord.invalidate();
+            self.process_expand_results();
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let _ = self.event_sender.send(DocumentEvent::FileListChanged);
     }
 
-    pub(crate) fn bookmark_snapshot(&mut self) -> BookmarkSnapshot {
-        let expanded_pending = self.file_list.has_pending();
-        if expanded_pending {
-            self.expand_all_pending_sync();
-        }
+    pub(crate) fn bookmark_snapshot(&self) -> BookmarkSnapshot {
         BookmarkSnapshot {
             entries: self
                 .file_list
@@ -1034,7 +1150,6 @@ impl Document {
                 .map(|file| file.source.clone())
                 .collect(),
             index: self.file_list.current_index(),
-            expanded_pending,
         }
     }
 
@@ -1326,11 +1441,12 @@ impl Document {
     }
 
     pub fn load_bookmark_data(&mut self, data: crate::bookmark::BookmarkData) -> Result<()> {
-        let mut files = Vec::new();
+        let selection = BookmarkSelection::from_data(&data);
         let mut container_paths = Vec::new();
         let mut has_containers = false;
-        let mut candidates = Vec::new();
-        for (index, source) in data.entries.iter().enumerate() {
+        let mut files = Vec::new();
+
+        for source in &data.entries {
             match source {
                 FileSource::File(path) => {
                     let Ok(info) = crate::file_info::FileInfo::from_path(path) else {
@@ -1344,16 +1460,10 @@ impl Document {
                     container_path: path,
                 } => {
                     has_containers = true;
-                    if !container_paths.contains(path) {
-                        if !path.exists() {
-                            continue;
-                        }
+                    if !container_paths.contains(path) && path.exists() {
                         container_paths.push(path.clone());
                     }
                 }
-            }
-            if index >= data.index {
-                candidates.push(source);
             }
         }
 
@@ -1361,51 +1471,21 @@ impl Document {
             anyhow::bail!("ブックマーク内のコンテナが見つからない");
         }
 
-        self.reset_document_state();
-        for info in files {
-            self.file_list.push(info);
-        }
-
+        let mut prepared = PreparedOpen::new(has_containers);
+        prepared.files = files;
         if has_containers {
-            let errors = self.process_and_integrate_containers(&container_paths);
-            self.finish_open(errors, "画像ファイルが存在しない", "読み込みに失敗")?;
-            self.expand_all_pending_sync();
+            let preferred = selection.preferred_containers();
+            self.prepare_containers(&container_paths, &preferred, &mut prepared);
         }
 
-        let target = candidates.into_iter().find_map(|source| {
-            let files = self.file_list.files();
-            match source {
-                FileSource::File(_) => {
-                    let earlier = data.entries[..data.index]
-                        .iter()
-                        .filter(|s| *s == source)
-                        .count();
-                    files
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, f)| &f.source == source)
-                        .nth(earlier)
-                        .map(|(index, _)| index)
-                }
-                FileSource::PendingContainer { container_path } => files.iter().position(|f| {
-                    f.source.bookmark_container_key().as_ref() == Some(container_path)
-                }),
-                _ => files
-                    .iter()
-                    .position(|f| FileList::source_matches(&f.source, source)),
-            }
-        });
-        if let Some(index) = target {
-            self.file_list.navigate(Navigation::To(index));
-        } else {
-            self.file_list.navigate(Navigation::Last);
-        }
-        if !has_containers {
-            let _ = self.event_sender.send(DocumentEvent::FileListChanged);
-        }
-        self.load_current();
-
-        Ok(())
+        self.commit_open(
+            prepared,
+            "画像ファイルが存在しない",
+            "読み込みに失敗",
+            |file_list| {
+                selection.select_in(file_list);
+            },
+        )
     }
 
     pub fn current_metadata(&self) -> Result<crate::image::ImageMetadata> {
@@ -1690,14 +1770,14 @@ mod tests {
         crate::test_helpers::create_test_zip(&paths[1], &[("b.txt", b"text")]);
         let (mut doc, _events) = test_document();
         doc.open_containers(&paths).unwrap();
-        doc.expand_all_pending_sync();
+        doc.wait_background_expansion_for_test();
         let buffers = doc.zip_buffers.read().expect("zip_buffers lock poisoned");
         assert!(buffers.contains_key(&paths[0]));
         assert!(!buffers.contains_key(&paths[1]));
     }
 
     #[test]
-    fn bookmark_snapshot_loads_pending_selection_and_preserves_displayed_edit() {
+    fn bookmark_snapshot_keeps_pending_unexpanded_and_preserves_displayed_edit() {
         use crate::test_helpers::{create_test_zip, png_bytes, solid_image};
 
         let dir = setup_test_dir("bookmark_pending", 0);
@@ -1720,18 +1800,162 @@ mod tests {
         }));
 
         doc.open_containers(&paths).unwrap();
-        doc.navigate(Navigation::Last);
-        assert!(doc.current_image().is_none());
-        let snapshot = doc.bookmark_snapshot();
-        assert_eq!(doc.current_image().unwrap().data, black);
-        assert_eq!(snapshot.index, Some(2));
-
-        doc.open_containers(&paths).unwrap();
         doc.apply_edit(solid_image(2, 1, black));
         let snapshot = doc.bookmark_snapshot();
-        assert!(snapshot.expanded_pending);
+        assert!(doc.file_list.has_pending());
+        assert!(
+            snapshot
+                .entries
+                .iter()
+                .any(FileSource::is_pending_container)
+        );
         assert_eq!(doc.current_image().unwrap().width, 2);
         assert!(doc.has_unsaved_edit());
+    }
+
+    #[test]
+    fn bookmark_with_many_archives_opens_target_only_and_saves_without_expanding() {
+        let dir = setup_test_dir("bookmark_many_archives", 0);
+        let white = create_1x1_white_png();
+        let mut archives = Vec::new();
+        let mut entries = Vec::new();
+        for i in 0..5 {
+            let zip_path = dir.join(format!("arc_{i:02}.zip"));
+            let entry_name = format!("img_{i:02}.png");
+            crate::test_helpers::create_test_zip(&zip_path, &[(entry_name.as_str(), &white)]);
+            entries.push(FileSource::ArchiveEntry {
+                archive: zip_path.clone(),
+                entry: entry_name,
+                on_demand: false,
+                temp_path: None,
+                entry_index: None,
+            });
+            archives.push(zip_path);
+        }
+        let bm_path = dir.join("many.gvbm");
+        crate::bookmark::save_bookmark(&bm_path, &entries, Some(3)).unwrap();
+
+        let (mut doc, _events) = test_document();
+        let (_release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
+        doc.test_expander = Some(Arc::new(move |path: &Path| {
+            let _ = release_rx.recv();
+            ContainerResult::Error {
+                path: path.to_path_buf(),
+                error: "blocked".into(),
+            }
+        }));
+        doc.open(&bm_path).unwrap();
+        assert!(
+            matches!(doc.current_source(), Some(FileSource::ArchiveEntry { entry, .. }) if entry == "img_03.png")
+        );
+        assert!(doc.file_list.has_pending());
+
+        let snapshot = doc.bookmark_snapshot();
+        let resaved = dir.join("resaved.gvbm");
+        crate::bookmark::save_bookmark(&resaved, &snapshot.entries, snapshot.index).unwrap();
+        assert!(doc.file_list.has_pending());
+
+        let (mut doc2, _events2) = test_document();
+        doc2.open(&resaved).unwrap();
+        assert!(
+            matches!(doc2.current_source(), Some(FileSource::ArchiveEntry { entry, .. }) if entry == "img_03.png")
+        );
+        doc2.wait_background_expansion_for_test();
+        assert_eq!(doc2.file_list.len(), 5);
+    }
+
+    #[test]
+    fn open_failure_preserves_existing_state_across_all_entrances() {
+        let dir = setup_test_dir("open_failure_preserve", 2);
+        let good = dir.join("image_001.png");
+        let empty_dir = dir.join("empty");
+        std::fs::create_dir(&empty_dir).unwrap();
+        let broken1 = dir.join("broken1.zip");
+        let broken2 = dir.join("broken2.zip");
+        std::fs::write(&broken1, b"not a zip").unwrap();
+        std::fs::write(&broken2, b"also not a zip").unwrap();
+        let broken_bm = dir.join("broken.gvbm");
+        crate::bookmark::save_bookmark(
+            &broken_bm,
+            &[
+                FileSource::PendingContainer {
+                    container_path: broken1.clone(),
+                },
+                FileSource::PendingContainer {
+                    container_path: broken2.clone(),
+                },
+            ],
+            Some(0),
+        )
+        .unwrap();
+
+        let (mut doc, _events) = test_document();
+        doc.open(&good).unwrap();
+        doc.apply_edit(crate::image::DecodedImage {
+            data: vec![1, 2, 3, 255],
+            width: 1,
+            height: 1,
+        });
+        let expected_len = doc.file_list.len();
+        let expected_path = doc.current_path().map(Path::to_path_buf);
+
+        assert!(doc.open(&broken1).is_err());
+        assert!(
+            doc.open_containers(&[broken1.clone(), broken2.clone()])
+                .is_err()
+        );
+        assert!(doc.open_folder(&empty_dir).is_err());
+        assert!(doc.open_folder(&dir.join("nonexistent")).is_err());
+        assert!(doc.open(&broken_bm).is_err());
+        assert!(doc.open_multiple(&[broken1, broken2]).is_err());
+
+        assert_eq!(doc.file_list.len(), expected_len);
+        assert_eq!(doc.current_path().map(Path::to_path_buf), expected_path);
+        assert_eq!(doc.current_image().unwrap().data, vec![1, 2, 3, 255]);
+        assert!(doc.has_unsaved_edit());
+    }
+
+    #[test]
+    fn open_containers_skips_broken_first_and_opens_next() {
+        let dir = setup_test_dir("open_skip_broken", 0);
+        let broken = dir.join("a_broken.zip");
+        std::fs::write(&broken, b"broken").unwrap();
+        let good = dir.join("b_good.zip");
+        crate::test_helpers::create_test_zip(&good, &[("ok.png", &create_1x1_white_png())]);
+
+        let (mut doc, events) = test_document();
+        doc.open_containers(&[broken, good]).unwrap();
+        assert_eq!(doc.file_list.len(), 1);
+        assert!(doc.current_image().is_some());
+        assert!(
+            events
+                .try_iter()
+                .any(|e| matches!(e, DocumentEvent::Error(_)))
+        );
+    }
+
+    #[test]
+    fn open_multiple_with_single_bookmark_restores_saved_position() {
+        let dir = setup_test_dir("open_multiple_bookmark", 3);
+        let paths = [0, 1, 2]
+            .map(|i| Document::canonicalize(&dir.join(format!("image_{i:03}.png"))).unwrap());
+        let bm = dir.join("saved.gvbm");
+        crate::bookmark::save_bookmark(
+            &bm,
+            &[
+                FileSource::File(paths[0].clone()),
+                FileSource::File(paths[1].clone()),
+            ],
+            Some(1),
+        )
+        .unwrap();
+
+        let (mut doc, _events) = test_document();
+        doc.open_multiple(&[bm, paths[2].clone()]).unwrap();
+        assert_eq!(
+            doc.current_source().and_then(FileSource::file_path),
+            Some(paths[1].as_path())
+        );
     }
 
     #[test]

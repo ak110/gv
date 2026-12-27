@@ -50,9 +50,6 @@ impl AppWindow {
 
     pub(super) fn action_bookmark_save(&mut self) {
         let snapshot = self.document.bookmark_snapshot();
-        if snapshot.expanded_pending {
-            self.process_document_events();
-        }
         let first_source = snapshot.entries.first();
         let current_key =
             first_source.and_then(crate::file_info::FileSource::bookmark_container_key);

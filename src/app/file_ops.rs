@@ -717,7 +717,7 @@ mod tests {
                 .open_multiple(&[image.clone(), archive, pdf, extracted])
         })
         .unwrap();
-        app.with_app(|state| state.document.expand_all_pending_sync());
+        app.with_app(|state| state.document.wait_background_expansion_for_test());
         assert_eq!(app.borrow().document.file_list().len(), 4);
         for index in 0..4 {
             app.with_app(|state| state.document.navigate(Navigation::To(index)));

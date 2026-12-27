@@ -90,7 +90,9 @@ fn format_bookmark(entries: &[FileSource], current_index: Option<usize>) -> Stri
             } => {
                 let _ = writeln!(content, "pdf\t{}\t{}", pdf_path.display(), page_index);
             }
-            FileSource::PendingContainer { .. } => {}
+            FileSource::PendingContainer { container_path } => {
+                let _ = writeln!(content, "archive\t{}\t*", container_path.display());
+            }
         }
     }
     content
@@ -135,6 +137,11 @@ fn parse_bookmark(content: &str) -> BookmarkData {
         match parts.as_slice() {
             ["file", path] => {
                 entries.push(FileSource::File(PathBuf::from(path)));
+            }
+            ["archive", archive_path, "*"] => {
+                entries.push(FileSource::PendingContainer {
+                    container_path: PathBuf::from(archive_path),
+                });
             }
             ["archive", archive_path, entry] => {
                 entries.push(FileSource::ArchiveEntry {
@@ -216,7 +223,9 @@ mod tests {
         assert_eq!(
             content,
             "# gv3 bookmark v1\n# index: 2\nfile\tC:\\images\\a.jpg\n\
-             archive\tC:\\archive.zip\tfolder/b.png\npdf\tC:\\docs\\c.pdf\t2\n"
+             archive\tC:\\archive.zip\tfolder/b.png\n\
+             archive\tC:\\pending.zip\t*\n\
+             pdf\tC:\\docs\\c.pdf\t2\n"
         );
         let data = parse_bookmark(&content);
         assert_eq!(data.index, 2);
@@ -224,10 +233,11 @@ mod tests {
             data.entries.as_slice(),
             [FileSource::File(file), FileSource::ArchiveEntry {
                 archive, entry, on_demand: false, temp_path: None, entry_index: None,
-            }, FileSource::PdfPage { pdf_path, page_index: 2 }]
+            }, FileSource::PendingContainer { container_path }, FileSource::PdfPage { pdf_path, page_index: 2 }]
                 if file == Path::new(r"C:\images\a.jpg")
                     && archive == Path::new(r"C:\archive.zip")
                     && entry == "folder/b.png"
+                    && container_path == Path::new(r"C:\pending.zip")
                     && pdf_path == Path::new(r"C:\docs\c.pdf")
         ));
     }

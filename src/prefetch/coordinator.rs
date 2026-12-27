@@ -63,30 +63,6 @@ impl PrefetchCoordinator {
         );
     }
 
-    pub fn invalidate_and_reschedule(
-        &mut self,
-        center: usize,
-        files: &[FileInfo],
-        filter: &PersistentFilter,
-    ) {
-        let Some(engine) = &mut self.engine else {
-            self.cache.clear();
-            return;
-        };
-
-        self.cache.clear();
-        engine.advance_generation();
-        send_prefetch_requests(
-            engine,
-            &self.cache,
-            self.cache_forward,
-            self.cache_backward,
-            center,
-            files,
-            filter,
-        );
-    }
-
     pub fn process_responses(
         &mut self,
         current_index: Option<usize>,
@@ -233,7 +209,8 @@ mod tests {
         let before = coord.generation().expect("engine started");
 
         files[1] = FileInfo::from_path(&new_path).unwrap();
-        coord.invalidate_and_reschedule(0, &files, &filter);
+        coord.invalidate();
+        coord.reschedule(0, &files, &filter);
         assert_eq!(coord.generation(), Some(before + 1));
         ready.recv_timeout(timeout).expect("new response queued");
         let image = coord.process_responses(Some(1), false).expect("new image");
@@ -248,7 +225,8 @@ mod tests {
         assert!(coord.insert(0, make_image(100)));
         assert!(coord.contains(0));
 
-        coord.invalidate_and_reschedule(0, &[], &PersistentFilter::new());
+        coord.invalidate();
+        coord.reschedule(0, &[], &PersistentFilter::new());
         assert!(!coord.contains(0));
         assert!(coord.generation().is_none());
     }
