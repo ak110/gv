@@ -76,14 +76,14 @@ pub(super) struct DiscardPrompt {
 }
 
 impl DiscardPrompt {
-    fn new(names: &[String], operation: DiscardOperation) -> Option<Self> {
+    fn new(hwnd: HWND, names: &[String], operation: DiscardOperation) -> Option<Self> {
         let first = names.first()?;
         let count = if names.len() > 1 {
             format!(" など{}枚", names.len())
         } else {
             String::new()
         };
-        let names = message_line_with_name(first, &count);
+        let names = message_line_with_name(hwnd, first, &count);
         Some(Self {
             operation,
             message: format!("{}\n{names}\n{}", operation.reason, operation.question),
@@ -120,7 +120,11 @@ impl AppWindow {
         operation: DiscardOperation,
         affected: impl Fn(usize, &FileInfo) -> bool,
     ) -> Option<DiscardPrompt> {
-        DiscardPrompt::new(&self.document.unsaved_edit_names(affected), operation)
+        DiscardPrompt::new(
+            self.hwnd,
+            &self.document.unsaved_edit_names(affected),
+            operation,
+        )
     }
 
     pub(super) fn discard_all_prompt(&self, operation: DiscardOperation) -> Option<DiscardPrompt> {
@@ -639,8 +643,8 @@ mod tests {
 
     #[test]
     fn prompt_names_first_image_and_count_within_line_width() {
-        assert!(DiscardPrompt::new(&[], EXIT).is_none());
-        let one = DiscardPrompt::new(&["a.png".into()], EXIT).unwrap();
+        assert!(DiscardPrompt::new(HWND::default(), &[], EXIT).is_none());
+        let one = DiscardPrompt::new(HWND::default(), &["a.png".into()], EXIT).unwrap();
         assert_eq!(
             one.message,
             "編集を保存していない画像があります。\na.png\n編集を捨てて終了しますか？"
@@ -650,7 +654,7 @@ mod tests {
             format!("{}.png", "W".repeat(32)),
             "SUMMER VACATION HOKKAIDO MOMENT 2026_0812 ORIGINAL.png".into(),
         ] {
-            let many = DiscardPrompt::new(&[long, "b.png".into()], OPEN).unwrap();
+            let many = DiscardPrompt::new(HWND::default(), &[long, "b.png".into()], OPEN).unwrap();
             let line = many.message.lines().nth(1).unwrap();
             assert!(
                 line.contains('…') && line.ends_with(".png など2枚"),
@@ -659,7 +663,7 @@ mod tests {
             assert!(
                 many.message
                     .lines()
-                    .all(|line| message_line_with_name(line, "") == line),
+                    .all(|line| message_line_with_name(HWND::default(), line, "") == line),
                 "{line}"
             );
         }

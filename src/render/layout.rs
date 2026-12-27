@@ -37,6 +37,7 @@ pub struct Layout {
     pub mode: DisplayMode,
     pub margin_enabled: bool,
     pub margin_amount: f32,
+    pub ui_scale: f32,
 }
 
 impl Layout {
@@ -46,6 +47,7 @@ impl Layout {
             mode: DisplayMode::AutoFit,
             margin_enabled: false,
             margin_amount: 64.0,
+            ui_scale: 1.0,
         }
     }
 
@@ -54,6 +56,7 @@ impl Layout {
             mode,
             margin_enabled: false,
             margin_amount,
+            ui_scale: 1.0,
         }
     }
 
@@ -107,8 +110,7 @@ impl Layout {
         let img_h = image_height as f32;
 
         let margin = if self.margin_enabled {
-            self.margin_amount
-                .min(window_width.min(window_height) / 4.0)
+            (self.margin_amount * self.ui_scale).min(window_width.min(window_height) / 4.0)
         } else {
             0.0
         };
@@ -167,6 +169,7 @@ mod tests {
             mode: DisplayMode::AutoShrink,
             margin_enabled: false,
             margin_amount: 64.0,
+            ui_scale: 1.0,
         };
         let rect = layout.calculate(2000, 1000, 800.0, 600.0);
         for (actual, expected) in [
@@ -185,6 +188,7 @@ mod tests {
             mode: DisplayMode::AutoShrink,
             margin_enabled: false,
             margin_amount: 64.0,
+            ui_scale: 1.0,
         };
         let rect = layout.calculate(100, 100, 800.0, 600.0);
         assert!((rect.width - 100.0).abs() < 0.01);
@@ -242,6 +246,7 @@ mod tests {
             mode: DisplayMode::AutoFit,
             margin_enabled: true,
             margin_amount: 64.0,
+            ui_scale: 1.0,
         };
         let rect = layout.calculate(672, 472, 800.0, 600.0);
         assert!(rect.width <= 672.0 + 0.01);
@@ -312,6 +317,23 @@ mod tests {
         layout.zoom_out(200, 200, 800.0, 600.0);
         let rect = layout.calculate(200, 200, 800.0, 600.0);
         assert!((rect.width - 420.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn margin_scales_with_ui_scale_while_original_stays_1x() {
+        let mut layout = Layout::from_config(DisplayMode::AutoFit, 64.0);
+        layout.toggle_margin();
+        layout.ui_scale = 1.5;
+        let rect = layout.calculate(608, 408, 800.0, 600.0);
+        assert!((rect.x - 96.0).abs() < 0.01);
+        assert!((rect.y - 96.0).abs() < 0.01);
+        assert!((rect.width - 608.0).abs() < 0.01);
+        assert!((rect.height - 408.0).abs() < 0.01);
+
+        layout.mode = DisplayMode::Original;
+        let orig = layout.calculate(200, 100, 800.0, 600.0);
+        assert!((orig.width - 200.0).abs() < 0.01);
+        assert!((orig.height - 100.0).abs() < 0.01);
     }
 
     #[test]

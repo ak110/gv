@@ -68,9 +68,10 @@ fn grid_lines(
     end: f32,
     scale: f32,
     pixels: u32,
+    half_width: f32,
 ) -> std::ops::RangeInclusive<u32> {
-    let first = ((start - GRID_LINE_HALF_WIDTH - origin) / scale).ceil() as u32;
-    let last = ((end + GRID_LINE_HALF_WIDTH - origin) / scale).floor() as u32;
+    let first = ((start - half_width - origin) / scale).ceil() as u32;
+    let last = ((end + half_width - origin) / scale).floor() as u32;
     first..=last.min(pixels)
 }
 
@@ -138,7 +139,7 @@ struct TargetResources {
     render_target: ID2D1HwndRenderTarget,
     cached_bitmap: Option<ID2D1Bitmap>,
     prescaled: Option<PrescaledEntry>,
-    checker_brush: Option<ID2D1BitmapBrush>,
+    checker_brush: Option<(u32, ID2D1BitmapBrush)>,
 }
 
 struct FrameParams<'a> {
@@ -280,6 +281,8 @@ impl D2DRenderer {
         if self.target.is_none() {
             self.target = Some(self.create_target_resources()?);
         }
+        let ui_scale = crate::ui::window::dpi_scale(self.hwnd);
+        self.layout.ui_scale = ui_scale;
         let target = self.target.as_mut().expect("target was just ensured");
         let params = FrameParams {
             image,
@@ -287,7 +290,7 @@ impl D2DRenderer {
             layout: &self.layout,
             alpha_bg: self.alpha_bg,
             draw_offset_x: self.draw_offset_x,
-            ui_scale: crate::ui::window::dpi_scale(self.hwnd),
+            ui_scale,
         };
         let frame = unsafe { target.draw_frame(&params) };
         self.last_draw_rect = frame.draw_rect;
@@ -325,6 +328,7 @@ impl D2DRenderer {
     }
 
     pub(crate) fn update_layout(&mut self, change: LayoutChange) {
+        self.layout.ui_scale = crate::ui::window::dpi_scale(self.hwnd);
         self.layout.apply_change(change);
     }
 
@@ -472,7 +476,7 @@ impl TargetResources {
         params: &FrameParams<'_>,
     ) -> Result<()> {
         unsafe {
-            self.draw_alpha_background(draw_rect, params.alpha_bg)?;
+            self.draw_alpha_background(draw_rect, params.alpha_bg, params.ui_scale)?;
 
             let size = self.render_target.GetSize();
             let viewport = (params.draw_offset_x, 0.0, size.width, size.height);
@@ -496,7 +500,14 @@ impl TargetResources {
             if scale >= 8.0
                 && let Some(visible) = visible
             {
-                self.draw_pixel_grid(draw_rect, &visible, img.width, img.height, scale);
+                self.draw_pixel_grid(
+                    draw_rect,
+                    &visible,
+                    img.width,
+                    img.height,
+                    scale,
+                    params.ui_scale,
+                );
             }
 
             if let Some(sel_rect) = params.selection_rect {
@@ -658,6 +669,7 @@ impl TargetResources {
         &mut self,
         rect: &DrawRect,
         alpha_bg: AlphaBackground,
+        ui_scale: f32,
     ) -> Result<()> {
         let dest = D2D_RECT_F {
             left: rect.x,
@@ -683,7 +695,7 @@ impl TargetResources {
                         .FillRectangle(std::ptr::from_ref(&dest), &brush);
                 }
                 AlphaBackground::Checker => {
-                    let brush = self.ensure_checker_brush()?;
+                    let brush = self.ensure_checker_brush(ui_scale)?;
                     self.render_target
                         .FillRectangle(std::ptr::from_ref(&dest), &brush);
                 }
@@ -692,23 +704,25 @@ impl TargetResources {
         Ok(())
     }
 
-    fn ensure_checker_brush(&mut self) -> Result<ID2D1BitmapBrush> {
-        if let Some(brush) = &self.checker_brush {
+    fn ensure_checker_brush(&mut self, ui_scale: f32) -> Result<ID2D1BitmapBrush> {
+        let block_size = (8.0 * ui_scale).round().max(1.0) as u32;
+        if let Some((cached_block, brush)) = &self.checker_brush
+            && *cached_block == block_size
+        {
             return Ok(brush.clone());
         }
-        let brush = unsafe { self.create_checker_brush()? };
-        self.checker_brush = Some(brush.clone());
+        let brush = unsafe { self.create_checker_brush(block_size)? };
+        self.checker_brush = Some((block_size, brush.clone()));
         Ok(brush)
     }
 
-    unsafe fn create_checker_brush(&self) -> Result<ID2D1BitmapBrush> {
-        const TILE_SIZE: u32 = 16;
-        const BLOCK_SIZE: u32 = 8;
-        let mut pixels = vec![0u8; (TILE_SIZE * TILE_SIZE * 4) as usize];
-        for y in 0..TILE_SIZE {
-            for x in 0..TILE_SIZE {
-                let offset = ((y * TILE_SIZE + x) * 4) as usize;
-                let is_light = ((x / BLOCK_SIZE) + (y / BLOCK_SIZE)).is_multiple_of(2);
+    unsafe fn create_checker_brush(&self, block_size: u32) -> Result<ID2D1BitmapBrush> {
+        let tile_size = block_size * 2;
+        let mut pixels = vec![0u8; (tile_size * tile_size * 4) as usize];
+        for y in 0..tile_size {
+            for x in 0..tile_size {
+                let offset = ((y * tile_size + x) * 4) as usize;
+                let is_light = ((x / block_size) + (y / block_size)).is_multiple_of(2);
                 let color: u8 = if is_light { 0xFF } else { 0xCC };
                 pixels[offset] = color;
                 pixels[offset + 1] = color;
@@ -718,8 +732,8 @@ impl TargetResources {
         }
 
         let size = D2D_SIZE_U {
-            width: TILE_SIZE,
-            height: TILE_SIZE,
+            width: tile_size,
+            height: tile_size,
         };
         let pixel_format = D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -731,16 +745,14 @@ impl TargetResources {
             dpiY: 96.0,
         };
 
-        // SAFETY: CreateBitmapは (pitch * height) バイトを同期コピーする。pixelsは
-        // (TILE_SIZE * TILE_SIZE * 4) バイト確保済みで、pitch (= TILE_SIZE * 4) × TILE_SIZE
-        // = pixels.len() を満たす。戻り時点でpixelsの参照は不要。
+        // SAFETY: CreateBitmapは (pitch * height) バイトを同期コピーする。pixelsは (tile_size * tile_size * 4) バイト確保済みで、pitch (= tile_size * 4) × tile_size = pixels.len() を満たす。戻り時点でpixelsの参照は不要。
         unsafe {
             let tile_bitmap = self
                 .render_target
                 .CreateBitmap(
                     size,
                     Some(pixels.as_ptr().cast::<core::ffi::c_void>()),
-                    TILE_SIZE * 4,
+                    tile_size * 4,
                     std::ptr::from_ref(&bitmap_props),
                 )
                 .context("チェッカータイルビットマップ作成失敗")?;
@@ -781,6 +793,7 @@ impl TargetResources {
         img_width: u32,
         img_height: u32,
         scale: f32,
+        ui_scale: f32,
     ) {
         unsafe {
             let Ok(brush) = self.render_target.CreateSolidColorBrush(
@@ -795,11 +808,11 @@ impl TargetResources {
                 return;
             };
 
-            let half = GRID_LINE_HALF_WIDTH;
+            let half = GRID_LINE_HALF_WIDTH * ui_scale;
 
             let right = visible.x + visible.width;
             let bottom = visible.y + visible.height;
-            for x in grid_lines(draw_rect.x, visible.x, right, scale, img_width) {
+            for x in grid_lines(draw_rect.x, visible.x, right, scale, img_width, half) {
                 let sx = draw_rect.x + x as f32 * scale;
                 let rect = D2D_RECT_F {
                     left: sx - half,
@@ -812,7 +825,7 @@ impl TargetResources {
             }
 
             let scale_y = draw_rect.height / img_height as f32;
-            for y in grid_lines(draw_rect.y, visible.y, bottom, scale_y, img_height) {
+            for y in grid_lines(draw_rect.y, visible.y, bottom, scale_y, img_height, half) {
                 let sy = draw_rect.y + y as f32 * scale_y;
                 let rect = D2D_RECT_F {
                     left: visible.x,
@@ -1180,9 +1193,15 @@ mod tests {
 
     #[test]
     fn grid_lines_include_visible_edges_only() {
-        assert_eq!(grid_lines(-8000.0, 40.0, 80.0, 8.0, 3000), 1005..=1010);
-        assert_eq!(grid_lines(-8000.0, 40.5, 79.5, 8.0, 3000), 1006..=1009);
-        assert!(grid_lines(0.0, 1.0, 7.0, 8.0, 1).is_empty());
+        assert_eq!(
+            grid_lines(-8000.0, 40.0, 80.0, 8.0, 3000, GRID_LINE_HALF_WIDTH),
+            1005..=1010
+        );
+        assert_eq!(
+            grid_lines(-8000.0, 40.5, 79.5, 8.0, 3000, GRID_LINE_HALF_WIDTH),
+            1006..=1009
+        );
+        assert!(grid_lines(0.0, 1.0, 7.0, 8.0, 1, GRID_LINE_HALF_WIDTH).is_empty());
     }
 
     #[test]
@@ -1204,7 +1223,8 @@ mod tests {
                     visible.y,
                     visible.y + visible.height,
                     scale,
-                    pixels
+                    pixels,
+                    GRID_LINE_HALF_WIDTH,
                 ),
                 0..=pixels,
                 "mode={mode:?} pixels={pixels} window={window}"

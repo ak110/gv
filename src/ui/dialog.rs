@@ -3,19 +3,224 @@ use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH, UpdateWindow};
+use windows::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH, HFONT, UpdateWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
+use super::font::{MonospaceFont, UiFont};
 use crate::util::to_wide;
 
 const CLASS_NAME: &str = "gv_form_dialog";
 pub(crate) const ID_EDIT_BASE: i32 = 0x600;
 pub(crate) const CANCEL_LABEL: &str = "キャンセル";
+pub(crate) const CONFIRM_ID: i32 = 1;
+pub(crate) const CANCEL_ID: i32 = 2;
 const EM_SETSEL: u32 = 0x00B1;
+const MARGIN_DIP: i32 = 12;
+const BUTTON_WIDTH_DIP: i32 = 104;
+const BUTTON_HEIGHT_DIP: i32 = 28;
+const BUTTON_GAP_DIP: i32 = 8;
+const LABEL_HEIGHT_DIP: i32 = 20;
+const EDIT_HEIGHT_DIP: i32 = 24;
+const FIELD_GAP_DIP: i32 = 4;
+const DIALOG_STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0);
 static REGISTERED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+
+pub(super) type ControlRect = (i32, i32, i32, i32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DialogFont {
+    Standard,
+    Monospace,
+}
+
+enum OwnedDialogFont {
+    Standard(UiFont),
+    Monospace(MonospaceFont),
+}
+
+impl OwnedDialogFont {
+    fn create(kind: DialogFont, dpi: u32) -> Self {
+        match kind {
+            DialogFont::Standard => Self::Standard(UiFont::for_dpi(dpi)),
+            DialogFont::Monospace => Self::Monospace(MonospaceFont::for_dpi(dpi)),
+        }
+    }
+
+    fn hfont(&self) -> HFONT {
+        match self {
+            Self::Standard(font) => font.hfont(),
+            Self::Monospace(font) => font.hfont(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DialogMetrics {
+    pub(super) dpi: u32,
+}
+
+impl DialogMetrics {
+    pub(super) fn for_dpi(dpi: u32) -> Self {
+        Self {
+            dpi: if dpi == 0 { 96 } else { dpi },
+        }
+    }
+
+    pub(super) fn for_window(hwnd: HWND) -> Self {
+        let dpi = if hwnd.is_invalid() {
+            96
+        } else {
+            unsafe { GetDpiForWindow(hwnd) }
+        };
+        Self::for_dpi(dpi)
+    }
+
+    pub(super) fn scale(self, dip: i32) -> i32 {
+        (dip as f32 * self.dpi as f32 / 96.0).round() as i32
+    }
+
+    pub(super) fn margin(self) -> i32 {
+        self.scale(MARGIN_DIP)
+    }
+
+    pub(super) fn button_width(self) -> i32 {
+        self.scale(BUTTON_WIDTH_DIP)
+    }
+
+    pub(super) fn button_height(self) -> i32 {
+        self.scale(BUTTON_HEIGHT_DIP)
+    }
+
+    pub(super) fn button_gap(self) -> i32 {
+        self.scale(BUTTON_GAP_DIP)
+    }
+
+    pub(super) fn label_height(self) -> i32 {
+        self.scale(LABEL_HEIGHT_DIP)
+    }
+
+    pub(super) fn edit_height(self) -> i32 {
+        self.scale(EDIT_HEIGHT_DIP)
+    }
+
+    pub(super) fn field_height(self) -> i32 {
+        self.label_height() + self.edit_height() + self.scale(FIELD_GAP_DIP)
+    }
+
+    pub(super) fn window_size_for_client(
+        self,
+        client_width: i32,
+        client_height: i32,
+    ) -> (i32, i32) {
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: client_width,
+            bottom: client_height,
+        };
+        let adjusted = unsafe {
+            AdjustWindowRectExForDpi(
+                std::ptr::from_mut(&mut rect),
+                DIALOG_STYLE,
+                false,
+                WINDOW_EX_STYLE::default(),
+                self.dpi,
+            )
+            .is_ok()
+        };
+        if adjusted {
+            (rect.right - rect.left, rect.bottom - rect.top)
+        } else {
+            (client_width, client_height)
+        }
+    }
+
+    pub(super) fn button_rects(self, client_width: i32, y: i32) -> (ControlRect, ControlRect) {
+        let w = self.button_width();
+        let h = self.button_height();
+        let gap = self.button_gap();
+        let x = (client_width - w * 2 - gap) / 2;
+        ((x, y, w, h), (x + w + gap, y, w, h))
+    }
+}
+
+pub(super) struct DialogContext {
+    hwnd: HWND,
+    metrics: DialogMetrics,
+    font: HFONT,
+}
+
+impl DialogContext {
+    pub(super) fn metrics(&self) -> DialogMetrics {
+        self.metrics
+    }
+
+    pub(super) fn client_size(&self) -> Result<(i32, i32)> {
+        client_size(self.hwnd)
+    }
+
+    pub(super) fn create_control(
+        &self,
+        class: &str,
+        text: &str,
+        style: WINDOW_STYLE,
+        ex_style: WINDOW_EX_STYLE,
+        id: i32,
+        rect: (i32, i32, i32, i32),
+    ) -> Result<HWND> {
+        let control = create_control(self.hwnd, class, text, style, ex_style, id, rect)?;
+        if !self.font.is_invalid() {
+            unsafe {
+                SendMessageW(
+                    control,
+                    WM_SETFONT,
+                    Some(WPARAM(self.font.0 as usize)),
+                    Some(LPARAM(0)),
+                );
+            }
+        }
+        Ok(control)
+    }
+
+    pub(super) fn create_action_buttons(
+        &self,
+        client_width: i32,
+        y: i32,
+        confirm_label: &str,
+        default_id: i32,
+    ) -> Result<()> {
+        let button_style = |id| {
+            let kind = if id == default_id {
+                BS_DEFPUSHBUTTON
+            } else {
+                BS_PUSHBUTTON
+            };
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(kind as u32)
+        };
+        let (confirm_rect, cancel_rect) = self.metrics.button_rects(client_width, y);
+        self.create_control(
+            "BUTTON",
+            confirm_label,
+            button_style(CONFIRM_ID),
+            WINDOW_EX_STYLE::default(),
+            CONFIRM_ID,
+            confirm_rect,
+        )?;
+        self.create_control(
+            "BUTTON",
+            CANCEL_LABEL,
+            button_style(CANCEL_ID),
+            WINDOW_EX_STYLE::default(),
+            CANCEL_ID,
+            cancel_rect,
+        )?;
+        Ok(())
+    }
+}
 
 struct DialogData {
     on_confirm: Rc<dyn Fn(HWND) -> bool>,
@@ -49,8 +254,10 @@ impl Drop for DialogWindow {
 pub(super) fn show_dialog(
     parent: HWND,
     title: &str,
-    (width, height): (i32, i32),
-    create_content: impl FnOnce(HWND) -> Result<()>,
+    metrics: DialogMetrics,
+    (client_width, client_height): (i32, i32),
+    font_kind: DialogFont,
+    create_content: impl FnOnce(&DialogContext) -> Result<()>,
     on_confirm: impl Fn(HWND) -> bool + 'static,
 ) -> Result<()> {
     REGISTERED
@@ -62,6 +269,7 @@ pub(super) fn show_dialog(
         closed: false,
         focused: HWND::default(),
     });
+    let (width, height) = metrics.window_size_for_client(client_width, client_height);
     let (x, y) = super::center_on_parent(parent, width, height);
     let class = to_wide(CLASS_NAME);
     let title = to_wide(title);
@@ -72,7 +280,7 @@ pub(super) fn show_dialog(
             WINDOW_EX_STYLE::default(),
             PCWSTR(class.as_ptr()),
             PCWSTR(title.as_ptr()),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            DIALOG_STYLE,
             x,
             y,
             width,
@@ -85,7 +293,13 @@ pub(super) fn show_dialog(
     }
     .context("ダイアログの作成に失敗しました")?;
     let window = DialogWindow(hwnd);
-    create_content(hwnd)?;
+    let font = OwnedDialogFont::create(font_kind, metrics.dpi);
+    let ctx = DialogContext {
+        hwnd,
+        metrics,
+        font: font.hfont(),
+    };
+    create_content(&ctx)?;
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
@@ -108,6 +322,7 @@ pub(super) fn show_dialog(
         run_modal_loop(parent, hwnd, &raw const data.closed);
     }
     drop(window);
+    drop(font);
     Ok(())
 }
 
@@ -141,7 +356,7 @@ fn register_class() -> Result<()> {
     Ok(())
 }
 
-pub(super) fn create_control(
+fn create_control(
     hwnd: HWND,
     class: &str,
     text: &str,
@@ -172,7 +387,7 @@ pub(super) fn create_control(
     }?)
 }
 
-pub(super) fn client_size(hwnd: HWND) -> Result<(i32, i32)> {
+fn client_size(hwnd: HWND) -> Result<(i32, i32)> {
     let mut rect = RECT::default();
     unsafe {
         GetClientRect(hwnd, std::ptr::from_mut(&mut rect))?;
@@ -375,4 +590,31 @@ pub(crate) fn assert_test_input_selected(hwnd: HWND, index: i32, expected_len: u
         );
     }
     assert_eq!((start, end), (0, expected_len));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metrics_and_button_rects_scale_proportionally_without_overlap() {
+        let m100 = DialogMetrics::for_dpi(96);
+        for (dpi, factor) in [(96u32, 1.0f32), (144, 1.5), (192, 2.0)] {
+            let m = DialogMetrics::for_dpi(dpi);
+            assert_eq!(m.margin(), (m100.margin() as f32 * factor).round() as i32);
+            assert_eq!(
+                m.button_width(),
+                (m100.button_width() as f32 * factor).round() as i32
+            );
+            assert_eq!(
+                m.button_height(),
+                (m100.button_height() as f32 * factor).round() as i32
+            );
+            let client_w = m.scale(344);
+            let (confirm, cancel) = m.button_rects(client_w, m.scale(100));
+            assert!(confirm.0 >= m.margin());
+            assert!(confirm.0 + confirm.2 + m.button_gap() == cancel.0);
+            assert!(cancel.0 + cancel.2 <= client_w - m.margin());
+        }
+    }
 }

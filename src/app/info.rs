@@ -18,10 +18,9 @@ impl AppWindow {
         let Some(text) = self.build_image_info() else {
             return;
         };
-        let font = self.monospace_font.hfont();
         let hwnd = self.hwnd;
         self.defer_modal(
-            move || info_dialog::show_info_dialog(hwnd, "画像情報", &text, font),
+            move || info_dialog::show_info_dialog(hwnd, "画像情報", &text),
             |app, result| {
                 app.take_success(
                     "画像情報ダイアログの表示",
@@ -74,10 +73,9 @@ impl AppWindow {
     pub(super) fn show_help(&mut self) {
         let text = crate::help::build_help(&self.key_config);
 
-        let font = self.monospace_font.hfont();
         let hwnd = self.hwnd;
         self.defer_modal(
-            move || info_dialog::show_info_dialog(hwnd, "ぐらびゅ ヘルプ", &text, font),
+            move || info_dialog::show_info_dialog(hwnd, "ぐらびゅ ヘルプ", &text),
             |app, result| {
                 app.take_success("ヘルプの表示", next_action::HELP, result.map(Some));
             },

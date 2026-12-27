@@ -190,6 +190,11 @@ impl WindowState {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if let Ok(mut app) = self.app.try_borrow_mut() {
+                app.on_dpi_changed(new_dpi);
+            }
+            self.flush();
             return Some(LRESULT(0));
         }
         if msg == WM_QUERYENDSESSION && self.has_unsaved_edit() {

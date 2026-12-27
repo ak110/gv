@@ -1,37 +1,27 @@
 use anyhow::Result;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::HFONT;
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED, SetThreadDpiAwarenessContext,
-};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::dialog::{ID_EDIT_BASE, client_size, create_control, show_dialog};
+use super::dialog::{DialogFont, DialogMetrics, ID_EDIT_BASE, show_dialog};
 
-struct RestoreDpiContext(DPI_AWARENESS_CONTEXT);
+const INFO_CLIENT_WIDTH_DIP: i32 = 640;
+const INFO_CLIENT_HEIGHT_DIP: i32 = 480;
 
-impl Drop for RestoreDpiContext {
-    fn drop(&mut self) {
-        if !self.0.0.is_null() {
-            unsafe {
-                SetThreadDpiAwarenessContext(self.0);
-            }
-        }
-    }
-}
-
-pub fn show_info_dialog(parent: HWND, title: &str, text: &str, font: HFONT) -> Result<()> {
-    let _restore = RestoreDpiContext(unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED)
-    });
+pub fn show_info_dialog(parent: HWND, title: &str, text: &str) -> Result<()> {
+    let metrics = DialogMetrics::for_window(parent);
+    let client_size = (
+        metrics.scale(INFO_CLIENT_WIDTH_DIP),
+        metrics.scale(INFO_CLIENT_HEIGHT_DIP),
+    );
     show_dialog(
         parent,
         title,
-        (640, 480),
-        |hwnd| {
-            let (width, height) = client_size(hwnd)?;
-            let edit = create_control(
-                hwnd,
+        metrics,
+        client_size,
+        DialogFont::Monospace,
+        |ctx| {
+            let (width, height) = ctx.client_size()?;
+            ctx.create_control(
                 "EDIT",
                 &text.replace('\n', "\r\n"),
                 WS_CHILD
@@ -43,16 +33,6 @@ pub fn show_info_dialog(parent: HWND, title: &str, text: &str, font: HFONT) -> R
                 ID_EDIT_BASE,
                 (0, 0, width, height),
             )?;
-            if !font.is_invalid() {
-                unsafe {
-                    SendMessageW(
-                        edit,
-                        WM_SETFONT,
-                        Some(WPARAM(font.0 as usize)),
-                        Some(LPARAM(1)),
-                    );
-                }
-            }
             Ok(())
         },
         |_| true,

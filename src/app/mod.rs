@@ -251,7 +251,8 @@ impl AppWindow {
 
         let file_list_panel = FileListPanel::create(hwnd);
 
-        let monospace_font = MonospaceFont::new(16);
+        let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+        let monospace_font = MonospaceFont::for_dpi(dpi);
         unsafe {
             let _ = SendMessageW(
                 file_list_panel.listview_hwnd(),
@@ -719,6 +720,22 @@ impl AppWindow {
             }
             Err(e) => self.show_render_error("描画に失敗しました", Some(&format!("{e:#}"))),
         }
+    }
+
+    pub(super) fn on_dpi_changed(&mut self, new_dpi: u32) {
+        self.monospace_font = MonospaceFont::for_dpi(new_dpi);
+        let hfont = self.monospace_font.hfont();
+        let listview = self.file_list_panel.listview_hwnd();
+        self.defer_ui(move || unsafe {
+            let _ = SendMessageW(
+                listview,
+                WM_SETFONT,
+                Some(WPARAM(hfont.0 as usize)),
+                Some(LPARAM(1)),
+            );
+        });
+        let (width, height) = crate::ui::window::get_client_size(self.hwnd);
+        self.on_size(width, height);
     }
 
     pub(super) fn on_size(&mut self, width: u32, height: u32) {

@@ -7,14 +7,25 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
 use super::dialog::{
-    CANCEL_LABEL, ID_EDIT_BASE, client_size, create_control, select_edit, show_dialog,
+    CONFIRM_ID, DialogContext, DialogFont, DialogMetrics, ID_EDIT_BASE, select_edit, show_dialog,
 };
 use crate::form_field::FieldDef;
 use crate::util::to_wide;
 
 const ID_ERROR: i32 = 0x700;
-const MARGIN: i32 = 12;
-const FIELD_HEIGHT: i32 = 48;
+const DIALOG_CLIENT_WIDTH_DIP: i32 = 344;
+const ERROR_HEIGHT_DIP: i32 = 40;
+const ERROR_GAP_DIP: i32 = 4;
+
+fn form_client_size(metrics: DialogMetrics, field_count: usize) -> (i32, i32) {
+    let width = metrics.scale(DIALOG_CLIENT_WIDTH_DIP);
+    let height = metrics.margin() * 2
+        + field_count as i32 * metrics.field_height()
+        + metrics.scale(ERROR_HEIGHT_DIP)
+        + metrics.scale(ERROR_GAP_DIP)
+        + metrics.button_height();
+    (width, height)
+}
 
 pub fn show_form_dialog(
     parent: HWND,
@@ -25,16 +36,15 @@ pub fn show_form_dialog(
     if fields.is_empty() {
         return Ok(None);
     }
-    let height = MARGIN * 4
-        + fields.len() as i32 * FIELD_HEIGHT
-        + 64
-        + unsafe { GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYSIZEFRAME) };
+    let metrics = DialogMetrics::for_window(parent);
     let values = Rc::new(Cell::new(None));
     show_dialog(
         parent,
         title,
-        (360, height),
-        |hwnd| create_form(hwnd, fields, confirm_label),
+        metrics,
+        form_client_size(metrics, fields.len()),
+        DialogFont::Standard,
+        |ctx| create_form(ctx, fields, confirm_label),
         {
             let values = Rc::clone(&values);
             let fields = fields.to_vec();
@@ -50,22 +60,28 @@ pub fn show_form_dialog(
     Ok(values.take())
 }
 
-fn create_form(hwnd: HWND, fields: &[FieldDef], confirm_label: &str) -> Result<()> {
-    let (width, _) = client_size(hwnd)?;
+fn create_form(ctx: &DialogContext, fields: &[FieldDef], confirm_label: &str) -> Result<()> {
+    let metrics = ctx.metrics();
+    let margin = metrics.margin();
+    let label_height = metrics.label_height();
+    let edit_height = metrics.edit_height();
+    let field_height = metrics.field_height();
+    let error_height = metrics.scale(ERROR_HEIGHT_DIP);
+    let error_gap = metrics.scale(ERROR_GAP_DIP);
+    let (width, _) = ctx.client_size()?;
+    let content_width = width - margin * 2;
     for (i, field) in fields.iter().enumerate() {
-        let y = MARGIN + i as i32 * FIELD_HEIGHT;
+        let y = margin + i as i32 * field_height;
         let id = ID_EDIT_BASE + i as i32;
-        create_control(
-            hwnd,
+        ctx.create_control(
             "STATIC",
             &field.display_label(),
             WS_CHILD | WS_VISIBLE,
             WINDOW_EX_STYLE::default(),
             0,
-            (MARGIN, y, width - MARGIN * 2, 20),
+            (margin, y, content_width, label_height),
         )?;
-        create_control(
-            hwnd,
+        ctx.create_control(
             "EDIT",
             &field.default,
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
@@ -75,37 +91,23 @@ fn create_form(hwnd: HWND, fields: &[FieldDef], confirm_label: &str) -> Result<(
                 WINDOW_EX_STYLE::default()
             },
             id,
-            (MARGIN, y + 20, width - MARGIN * 2, 24),
+            (margin, y + label_height, content_width, edit_height),
         )?;
     }
-    let y = MARGIN + fields.len() as i32 * FIELD_HEIGHT;
-    create_control(
-        hwnd,
+    let y = margin + fields.len() as i32 * field_height;
+    ctx.create_control(
         "STATIC",
         "",
         WS_CHILD | WS_VISIBLE,
         WINDOW_EX_STYLE::default(),
         ID_ERROR,
-        (MARGIN, y, width - MARGIN * 2, 40),
+        (margin, y, content_width, error_height),
     )?;
-    let x = (width - 168) / 2;
-    create_control(
-        hwnd,
-        "BUTTON",
+    ctx.create_action_buttons(
+        width,
+        y + error_height + error_gap,
         confirm_label,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
-        WINDOW_EX_STYLE::default(),
-        1,
-        (x, y + 44, 80, 28),
-    )?;
-    create_control(
-        hwnd,
-        "BUTTON",
-        CANCEL_LABEL,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        WINDOW_EX_STYLE::default(),
-        2,
-        (x + 88, y + 44, 80, 28),
+        CONFIRM_ID,
     )?;
     Ok(())
 }
@@ -143,5 +145,29 @@ fn read_edit_text(edit: HWND) -> String {
         let mut text = vec![0u16; len + 1];
         let copied = GetWindowTextW(edit, &mut text).max(0) as usize;
         String::from_utf16_lossy(&text[..copied]).trim().to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn form_layout_fits_fields_error_and_buttons_across_dpi_scales() {
+        for dpi in [96u32, 144, 192] {
+            let m = DialogMetrics::for_dpi(dpi);
+            for field_count in [1usize, 2, 3] {
+                let (w, h) = form_client_size(m, field_count);
+                let margin = m.margin();
+                let fields_bottom = margin + field_count as i32 * m.field_height();
+                let error_bottom = fields_bottom + m.scale(ERROR_HEIGHT_DIP);
+                let btn_y = error_bottom + m.scale(ERROR_GAP_DIP);
+                let (confirm, cancel) = m.button_rects(w, btn_y);
+                assert!(confirm.0 >= margin);
+                assert!(confirm.0 + confirm.2 < cancel.0);
+                assert!(cancel.0 + cancel.2 <= w - margin);
+                assert!(confirm.1 + confirm.3 <= h - margin);
+            }
+        }
     }
 }

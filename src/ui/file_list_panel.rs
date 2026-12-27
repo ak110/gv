@@ -10,14 +10,17 @@ use crate::util::{shorten_middle, text_width};
 
 pub const FILE_LIST_CONTROL_ID: u16 = 0x100;
 
-const DEFAULT_WIDTH: i32 = 250;
+const DEFAULT_WIDTH_DIP: i32 = 250;
 
-const DEFAULT_COLUMN_WIDTH: i32 = DEFAULT_WIDTH - 24;
-
-/// ListViewが列の左右に空ける余白。文字がこれを除いた幅を超えると、末尾が省略される。 (pyfltr: allow-comment)
-const COLUMN_PADDING: i32 = 6;
+/// ListViewが列の左右に空ける余白（100%表示時の画素数）。文字がこれを除いた幅を超えると、末尾が省略される。 (pyfltr: allow-comment)
+const COLUMN_PADDING_DIP: i32 = 6;
 
 const SUBCLASS_ID: usize = 1;
+
+fn scale_for_dpi(dip: i32, dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    (dip as f32 * dpi as f32 / 96.0).round().max(1.0) as i32
+}
 
 #[derive(Clone)]
 pub struct FileListPanel {
@@ -38,6 +41,10 @@ impl FileListPanel {
             let _ = InitCommonControlsEx(&raw const icc);
         }
 
+        let initial_dpi = unsafe { GetDpiForWindow(parent) };
+        let initial_width = scale_for_dpi(DEFAULT_WIDTH_DIP, initial_dpi);
+        let initial_col_width = (initial_width - scale_for_dpi(24, initial_dpi)).max(1);
+
         let listview = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
@@ -55,7 +62,7 @@ impl FileListPanel {
                 ),
                 0,
                 0,
-                DEFAULT_WIDTH,
+                initial_width,
                 600,
                 Some(parent),
                 Some(HMENU(FILE_LIST_CONTROL_ID as *mut _)),
@@ -78,7 +85,7 @@ impl FileListPanel {
         let mut col = LVCOLUMNW {
             mask: LVCOLUMNW_MASK(LVCF_WIDTH.0 | LVCF_FMT.0),
             fmt: LVCOLUMNW_FORMAT(LVCFMT_LEFT.0),
-            cx: DEFAULT_COLUMN_WIDTH,
+            cx: initial_col_width,
             ..Default::default()
         };
         unsafe {
@@ -103,8 +110,8 @@ impl FileListPanel {
             listview,
             requested_visible: false,
             visible: false,
-            width: DEFAULT_WIDTH,
-            column_width: DEFAULT_COLUMN_WIDTH,
+            width: initial_width,
+            column_width: initial_col_width,
         }
     }
 
@@ -125,11 +132,13 @@ impl FileListPanel {
     }
 
     pub fn fit_to_parent(&mut self, parent_width: u32) {
-        self.width = (parent_width / 2).min(DEFAULT_WIDTH as u32) as i32;
         let dpi = unsafe { GetDpiForWindow(self.listview) };
+        let dpi = if dpi == 0 { 96 } else { dpi };
+        let max_width = scale_for_dpi(DEFAULT_WIDTH_DIP, dpi);
+        self.width = (parent_width / 2).min(max_width as u32) as i32;
         let scrollbar = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) };
         let border = unsafe { GetSystemMetricsForDpi(SM_CXBORDER, dpi) };
-        self.column_width = (self.width - scrollbar - 2 * border).clamp(1, DEFAULT_COLUMN_WIDTH);
+        self.column_width = (self.width - scrollbar - 2 * border).max(1);
     }
 
     pub fn panel_width(&self) -> i32 {
@@ -194,7 +203,9 @@ impl FileListPanel {
             let dc = GetDC(Some(self.listview));
             let font = SendMessageW(self.listview, WM_GETFONT, None, None);
             let previous = SelectObject(dc, HGDIOBJ(font.0 as *mut _));
-            let limit = self.column_width - COLUMN_PADDING - text_width(dc, &marks);
+            let dpi = GetDpiForWindow(self.listview);
+            let padding = scale_for_dpi(COLUMN_PADDING_DIP, dpi);
+            let limit = self.column_width - padding - text_width(dc, &marks);
             let name = shorten_middle(dc, &info.file_name, &neighbors, limit);
             SelectObject(dc, previous);
             ReleaseDC(Some(self.listview), dc);

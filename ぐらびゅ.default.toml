@@ -7,7 +7,7 @@
 auto_scale = "fit"
 # 固定倍率 (auto_scale = "fixed" のときに使用)
 fixed_scale = 1.0
-# 余白量 (ピクセル単位)
+# 余白量 (100%表示時のピクセル単位。画面の表示倍率に比例する)
 margin = 64.0
 # αチャネル背景: "white", "black", "checker"
 alpha_background = "checker"
