@@ -1208,21 +1208,31 @@ impl Document {
         let mut files = Vec::new();
         let mut container_paths = Vec::new();
         let mut has_containers = false;
-        for source in &data.entries {
-            let path = match source {
+        let mut candidates = Vec::new();
+        for (index, source) in data.entries.iter().enumerate() {
+            match source {
                 FileSource::File(path) => {
-                    if let Ok(info) = crate::file_info::FileInfo::from_path(path) {
-                        files.push(info);
-                    }
-                    continue;
+                    let Ok(info) = crate::file_info::FileInfo::from_path(path) else {
+                        continue;
+                    };
+                    files.push(info);
                 }
-                FileSource::PdfPage { pdf_path, .. } => pdf_path,
-                FileSource::ArchiveEntry { archive, .. } => archive,
-                FileSource::PendingContainer { container_path } => container_path,
-            };
-            has_containers = true;
-            if !container_paths.contains(path) && path.exists() {
-                container_paths.push(path.clone());
+                FileSource::PdfPage { pdf_path: path, .. }
+                | FileSource::ArchiveEntry { archive: path, .. }
+                | FileSource::PendingContainer {
+                    container_path: path,
+                } => {
+                    has_containers = true;
+                    if !container_paths.contains(path) {
+                        if !path.exists() {
+                            continue;
+                        }
+                        container_paths.push(path.clone());
+                    }
+                }
+            }
+            if index >= data.index {
+                candidates.push(source);
             }
         }
 
@@ -1239,26 +1249,25 @@ impl Document {
             let errors = self.process_and_integrate_containers(&container_paths);
             self.finish_open(errors, "画像ファイルが存在しない", "読み込みに失敗")?;
             self.expand_all_pending_sync();
-
-            if let Some(target_source) = data.entries.get(data.index) {
-                let target_idx = self
-                    .file_list
-                    .files()
-                    .iter()
-                    .position(|f| FileList::source_matches(&f.source, target_source))
-                    .unwrap_or_else(|| data.index.min(self.file_list.len().saturating_sub(1)));
-                self.file_list.navigate_to(target_idx);
-                self.load_current();
-            }
-        } else {
-            if self.file_list.len() > 0 {
-                let idx = data.index.min(self.file_list.len() - 1);
-                self.file_list.navigate_to(idx);
-            }
-
-            let _ = self.event_sender.send(DocumentEvent::FileListChanged);
-            self.load_current();
         }
+
+        let target = candidates.into_iter().find_map(|source| {
+            self.file_list.files().iter().position(|f| match source {
+                FileSource::PendingContainer { container_path } => {
+                    f.source.bookmark_container_key().as_ref() == Some(container_path)
+                }
+                _ => FileList::source_matches(&f.source, source),
+            })
+        });
+        if let Some(index) = target {
+            self.file_list.navigate_to(index);
+        } else {
+            self.file_list.navigate_last();
+        }
+        if !has_containers {
+            let _ = self.event_sender.send(DocumentEvent::FileListChanged);
+        }
+        self.load_current();
 
         Ok(())
     }
@@ -1414,6 +1423,58 @@ mod tests {
     use std::io::Write;
 
     use crate::test_helpers::test_document;
+
+    #[test]
+    fn legacy_bookmark_with_an_archive_starts_at_its_first_image() {
+        let dir = setup_test_dir("bookmark_archive", 0);
+        let archive = dir.join("pages.zip");
+        let png = create_1x1_white_png();
+        crate::test_helpers::create_test_zip(&archive, &[("a.png", &png), ("b.png", &png)]);
+        let (mut doc, _rx) = test_document();
+        doc.load_bookmark_data(crate::bookmark::BookmarkData {
+            entries: vec![FileSource::PendingContainer {
+                container_path: archive,
+            }],
+            index: 0,
+        })
+        .unwrap();
+        assert!(
+            matches!(doc.current_source(), Some(FileSource::ArchiveEntry { entry, .. }) if entry == "a.png")
+        );
+    }
+
+    #[test]
+    fn bookmark_reopens_saved_image_or_next_survivor() {
+        for mixed in [false, true] {
+            for (removed, expected) in [(&[0][..], 1), (&[0, 1], 2), (&[2], 1), (&[1, 2, 3], 0)] {
+                let dir = setup_test_dir("bookmark_removed", 4);
+                let paths = [0, 1, 2, 3].map(|i| dir.join(format!("image_{i:03}.png")));
+                let mut entries = paths.clone().map(FileSource::File).to_vec();
+                if mixed {
+                    let archive = dir.join("a.zip");
+                    crate::test_helpers::create_test_zip(
+                        &archive,
+                        &[("a.png", &create_1x1_white_png())],
+                    );
+                    let (mut doc, _rx) = test_document();
+                    doc.open_containers(&[archive]).unwrap();
+                    entries.splice(0..0, doc.bookmark_snapshot().entries);
+                }
+                let bookmark = dir.join("saved.gvbm");
+                crate::bookmark::save_bookmark(&bookmark, &entries, Some(1 + usize::from(mixed)))
+                    .unwrap();
+                for &index in removed {
+                    std::fs::remove_file(&paths[index]).unwrap();
+                }
+                let (mut doc, _rx) = test_document();
+                doc.open(&bookmark).unwrap();
+                assert_eq!(
+                    doc.current_source(),
+                    Some(&FileSource::File(paths[expected].clone()))
+                );
+            }
+        }
+    }
 
     #[test]
     fn mixed_bookmark_restores_selected_file_and_includes_pdf_in_multiple_open() {
