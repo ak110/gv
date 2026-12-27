@@ -639,10 +639,9 @@ fn oriented_image_is_exported_as_displayed() {
 #[test]
 fn write_jpg_with_txt_extension_writes_jpeg_bytes() {
     let image = solid_image(8, 4, [40, 120, 200, 255]);
-    let (w, h, rgba) = (image.width, image.height, image.data);
     let dir = TempDir::new("export");
     let path = dir.join("mismatch.txt");
-    let result = write_image_to_path(w, h, &rgba, ExportFormat::Jpg, &path);
+    let result = write_image_to_path(&image, ExportFormat::Jpg, &path);
     assert!(
         result.is_ok(),
         "txt extension with Jpg format should succeed: {result:?}"
@@ -654,6 +653,31 @@ fn write_jpg_with_txt_extension_writes_jpeg_bytes() {
     assert_eq!(decoded.dimensions(), (8, 4));
     for (&actual, expected) in decoded.get_pixel(4, 2).0.iter().zip([40u8, 120, 200]) {
         assert!(actual.abs_diff(expected) <= 4, "{actual} vs {expected}");
+    }
+}
+
+#[test]
+fn only_jpg_flattens_transparency_on_white() {
+    let dir = TempDir::new("export_alpha");
+    let mut image = solid_image(24, 8, [0; 4]);
+    for (i, pixel) in image.data.chunks_exact_mut(4).enumerate() {
+        pixel[3] = [0, 255, 128][i % 24 / 8];
+    }
+    for format in [ExportFormat::Png, ExportFormat::Bmp, ExportFormat::Jpg] {
+        let path = dir.join(format!("alpha.{}", format.extension()));
+        write_image_to_path(&image, format, &path).unwrap();
+        let decoded = image::open(path).unwrap().into_rgba8();
+        if matches!(format, ExportFormat::Jpg) {
+            for (x, expected) in [(4, 255), (12, 0), (20, 127)] {
+                assert!(
+                    decoded.get_pixel(x, 4).0[..3]
+                        .iter()
+                        .all(|v| v.abs_diff(expected) <= 4)
+                );
+            }
+        } else {
+            assert_eq!(decoded.as_raw(), &image.data);
+        }
     }
 }
 

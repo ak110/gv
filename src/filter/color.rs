@@ -24,11 +24,16 @@ pub fn fill(image: &DecodedImage, region: Option<&PixelRect>, r: u8, g: u8, b: u
 }
 
 pub fn apply_alpha(image: &DecodedImage, region: Option<&PixelRect>) -> DecodedImage {
-    super::apply_to_region(image, region, |r, g, b, a| {
-        let af = a as f32 / 255.0;
-        let blend = |c: u8| (c as f32 * af + 255.0 * (1.0 - af)).round() as u8;
-        [blend(r), blend(g), blend(b), 255]
-    })
+    super::apply_to_region(image, region, on_white)
+}
+
+pub(crate) fn on_white(r: u8, g: u8, b: u8, a: u8) -> [u8; 4] {
+    if a == 255 {
+        return [r, g, b, a];
+    }
+    let af = a as f32 / 255.0;
+    let blend = |c: u8| (c as f32 * af + 255.0 * (1.0 - af)).round() as u8;
+    [blend(r), blend(g), blend(b), 255]
 }
 
 #[cfg(test)]

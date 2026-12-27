@@ -85,6 +85,10 @@ pub fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> Result<()> {
 }
 
 pub fn copy_image_to_clipboard(hwnd: HWND, image: &DecodedImage) -> Result<()> {
+    copy_bytes(hwnd, CF_DIB.0 as u32, &clipboard_dib(image))
+}
+
+fn clipboard_dib(image: &DecodedImage) -> Vec<u8> {
     let header_size: usize = 40;
     let row_stride = (image.width as usize * 3).div_ceil(4) * 4;
     let pixel_size = row_stride * image.height as usize;
@@ -104,13 +108,17 @@ pub fn copy_image_to_clipboard(hwnd: HWND, image: &DecodedImage) -> Result<()> {
         for x in 0..image.width as usize {
             let src = src_row + x * 4;
             let dst = dst_row + x * 3;
-            dib[dst] = image.data[src + 2];
-            dib[dst + 1] = image.data[src + 1];
-            dib[dst + 2] = image.data[src];
+            let [r, g, b, _] = crate::filter::color::on_white(
+                image.data[src],
+                image.data[src + 1],
+                image.data[src + 2],
+                image.data[src + 3],
+            );
+            dib[dst..dst + 3].copy_from_slice(&[b, g, r]);
         }
     }
 
-    copy_bytes(hwnd, CF_DIB.0 as u32, &dib)
+    dib
 }
 
 pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
@@ -136,4 +144,20 @@ pub fn paste_image_from_clipboard(hwnd: HWND) -> Result<Option<DecodedImage>> {
     packed_dib_to_rgba(data, UndeclaredAlpha::Opaque)
         .context("クリップボードの画像データが不正")
         .map(Some)
+}
+
+#[test]
+fn copied_dib_blends_transparent_pixels_on_white() {
+    let image = DecodedImage {
+        width: 2,
+        height: 2,
+        data: vec![0, 0, 0, 0, 0, 0, 0, 255, 0, 128, 255, 128, 10, 20, 30, 255],
+    };
+    let pasted = packed_dib_to_rgba(&clipboard_dib(&image), UndeclaredAlpha::Opaque).unwrap();
+    assert_eq!(
+        pasted.data,
+        [
+            255, 255, 255, 255, 0, 0, 0, 255, 127, 191, 255, 255, 10, 20, 30, 255
+        ]
+    );
 }

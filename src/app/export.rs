@@ -56,7 +56,7 @@ impl AppWindow {
             .current_image()
             .context("出力する画像がありません")?;
         let target = crate::filter::transform::output_image(img, self.selection.current_rect());
-        write_image_to_path(target.width, target.height, &target.data, format, path)?;
+        write_image_to_path(&target, format, path)?;
         Ok((target.width, target.height) == (img.width, img.height))
     }
 }
@@ -102,13 +102,15 @@ impl ExportFormat {
 }
 
 pub(super) fn write_image_to_path(
-    width: u32,
-    height: u32,
-    rgba: &[u8],
+    image: &crate::image::DecodedImage,
     format: ExportFormat,
     path: &Path,
 ) -> Result<()> {
-    let img_buf = image::RgbaImage::from_raw(width, height, rgba.to_vec())
+    let rgba = match format {
+        ExportFormat::Jpg => crate::filter::color::apply_alpha(image, None).data,
+        ExportFormat::Png | ExportFormat::Bmp => image.data.clone(),
+    };
+    let img_buf = image::RgbaImage::from_raw(image.width, image.height, rgba)
         .ok_or_else(|| anyhow::anyhow!("画像バッファの作成に失敗しました"))?;
     let dynamic = image::DynamicImage::ImageRgba8(img_buf);
     crate::shell::file_operations::save_atomic(path, |file| {
