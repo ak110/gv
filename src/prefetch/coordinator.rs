@@ -4,11 +4,6 @@ use crate::persistent_filter::PersistentFilter;
 use crate::prefetch::loader_thread::PrefetchEngine;
 use crate::prefetch::page_cache::PageCache;
 
-pub enum PrefetchEvent {
-    CurrentImageReady(DecodedImage),
-    Error(String),
-}
-
 pub struct PrefetchCoordinator {
     cache: PageCache,
     engine: Option<PrefetchEngine>,
@@ -96,13 +91,11 @@ impl PrefetchCoordinator {
         &mut self,
         current_index: Option<usize>,
         has_current_image: bool,
-    ) -> Vec<PrefetchEvent> {
-        let Some(engine) = &self.engine else {
-            return Vec::new();
-        };
+    ) -> Option<DecodedImage> {
+        let engine = self.engine.as_ref()?;
         let current_gen = engine.generation();
         let responses = engine.drain_responses();
-        let mut events = Vec::new();
+        let mut current = None;
 
         for resp in responses {
             match resp {
@@ -116,7 +109,7 @@ impl PrefetchCoordinator {
                     }
                     let is_current = current_index == Some(index) && !has_current_image;
                     if is_current {
-                        events.push(PrefetchEvent::CurrentImageReady(image));
+                        current = Some(image);
                     } else {
                         self.cache.insert(index, image);
                     }
@@ -127,12 +120,12 @@ impl PrefetchCoordinator {
                     if generation != current_gen {
                         continue;
                     }
-                    events.push(PrefetchEvent::Error(error));
+                    eprintln!("先読みできませんでした。表示時に読み直します: {error}");
                 }
             }
         }
 
-        events
+        current
     }
 
     pub fn take(&mut self, index: usize) -> Option<DecodedImage> {
@@ -243,10 +236,7 @@ mod tests {
         coord.invalidate_and_reschedule(0, &files, &filter);
         assert_eq!(coord.generation(), Some(before + 1));
         ready.recv_timeout(timeout).expect("new response queued");
-        let events = coord.process_responses(Some(1), false);
-        let [PrefetchEvent::CurrentImageReady(image)] = events.as_slice() else {
-            panic!("expected only the new image, got {} events", events.len());
-        };
+        let image = coord.process_responses(Some(1), false).expect("new image");
         assert_eq!((image.width, image.height), (1, 1));
         assert_eq!(image.data, [40, 80, 120, 255]);
     }

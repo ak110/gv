@@ -88,6 +88,13 @@ fn keys_wheel_and_menu_move_between_images() {
         (WM_KEYDOWN, VK_RIGHT.0.into(), 1),
         (WM_MOUSEWHEEL, wheel(-120), 2),
         (WM_MOUSEWHEEL, wheel(120), 1),
+        (WM_MOUSEWHEEL, wheel(-30), 1),
+        (WM_MOUSEWHEEL, wheel(-30), 1),
+        (WM_MOUSEWHEEL, wheel(-30), 1),
+        (WM_MOUSEWHEEL, wheel(-30), 2),
+        (WM_MOUSEWHEEL, wheel(270), 0),
+        (WM_MOUSEWHEEL, wheel(-120), 0),
+        (WM_MOUSEWHEEL, wheel(-30), 1),
         (WM_COMMAND, menu("最後へ"), 3),
         (WM_KEYDOWN, VK_LEFT.0.into(), 2),
         (WM_COMMAND, menu("最初へ"), 0),
@@ -96,6 +103,49 @@ fn keys_wheel_and_menu_move_between_images() {
         assert_eq!(app.shown_color(), COLORS[index], "{msg:#x} {wparam:#x}");
     }
     app.destroy();
+}
+
+#[test]
+fn broken_neighbor_reports_only_while_selected() {
+    let dir = TempDir::new("broken_neighbor");
+    let images = write_images(&dir, 3);
+    std::fs::write(&images[1], b"broken").unwrap();
+    let app = TestApp::new();
+    let (tx, ready) = crossbeam_channel::unbounded();
+    app.with_app(|state| {
+        state
+            .document
+            .start_prefetch(
+                Arc::new(move || {
+                    let _ = tx.send(());
+                }),
+                1024 * 1024,
+                120_000,
+            )
+            .unwrap();
+        state.document.open_folder(&dir).unwrap();
+    });
+    for _ in 0..2 {
+        ready
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }
+    app.with_app(AppWindow::process_document_events);
+    assert!(app.title().contains("1.png [1/3]"), "{}", app.title());
+    app.with_app(AppWindow::start_slideshow);
+    app.with_app(AppWindow::on_slideshow_timer);
+    assert!(app.borrow().document.current_image().is_none());
+    assert!(
+        app.borrow()
+            .title_state
+            .message()
+            .unwrap()
+            .contains("2.png")
+    );
+    app.with_app(AppWindow::on_slideshow_timer);
+    assert!(app.title().contains("3.png [3/3]"), "{}", app.title());
+    act(&app, Action::NavigateBack);
+    assert_eq!(app.shown_color(), COLORS[0]);
 }
 
 #[test]

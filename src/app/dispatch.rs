@@ -75,6 +75,7 @@ impl WindowState {
                     app.pasted_images.remove_all();
                 }
                 app.effects.get_mut().clear();
+                app.wheel_steps.clear();
                 drop(app);
                 for (msg, wparam, _) in self.pending_messages.borrow_mut().drain(..) {
                     if msg == WM_DROPFILES {
@@ -119,6 +120,12 @@ impl WindowState {
             }
             if self.modal.get() {
                 break;
+            }
+            // 行の選択通知を次の移動と取り違えないよう、1目盛りごとにUIの更新を済ませる。 (pyfltr: allow-comment)
+            let step = self.app.borrow_mut().wheel_steps.pop_front();
+            if let Some(action) = step {
+                self.app.borrow_mut().execute_wheel_step(action);
+                continue;
             }
             if self.pending_document.replace(false) {
                 self.app.borrow_mut().process_document_events();

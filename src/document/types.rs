@@ -28,6 +28,7 @@ pub enum DocumentEvent {
     NavigationChanged { index: usize },
     UnsavedEditsChanged,
     Error(ErrorNotice),
+    ImageError(ErrorNotice),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

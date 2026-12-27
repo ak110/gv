@@ -50,7 +50,7 @@ use crate::ui::cursor_hider::{CursorHider, TIMER_ID_CURSOR_HIDE};
 use crate::ui::file_list_panel::FileListPanel;
 use crate::ui::font::MonospaceFont;
 use crate::ui::fullscreen::FullscreenState;
-use crate::ui::key_config::{InputChord, KeyConfig, MouseButton, WheelDirection};
+use crate::ui::key_config::{InputChord, KeyConfig, Modifiers, MouseButton, WheelDirection};
 use crate::ui::menu;
 use crate::ui::window;
 
@@ -66,6 +66,7 @@ enum TitleNotice {
     #[default]
     None,
     UserError(String),
+    ImageError(String),
     RenderError(String),
 }
 
@@ -79,7 +80,9 @@ impl TitleState {
     fn message(&self) -> Option<&str> {
         match &self.notice {
             TitleNotice::None => None,
-            TitleNotice::UserError(message) | TitleNotice::RenderError(message) => Some(message),
+            TitleNotice::UserError(message)
+            | TitleNotice::ImageError(message)
+            | TitleNotice::RenderError(message) => Some(message),
         }
     }
 
@@ -88,7 +91,10 @@ impl TitleState {
     }
 
     fn render_error(&mut self, message: String) -> bool {
-        if matches!(self.notice, TitleNotice::UserError(_)) {
+        if matches!(
+            self.notice,
+            TitleNotice::UserError(_) | TitleNotice::ImageError(_)
+        ) {
             return false;
         }
         self.notice = TitleNotice::RenderError(message);
@@ -125,6 +131,9 @@ pub(crate) struct AppWindow {
     pub(crate) always_on_top: bool,
     pub(crate) keep_titlebar_in_fullscreen: bool,
     pub(crate) key_config: KeyConfig,
+    wheel_modifiers: Modifiers,
+    wheel_remainder: i32,
+    wheel_steps: std::collections::VecDeque<Action>,
     pub(crate) susie_plugin_dir: Option<PathBuf>,
     pub(crate) menu: HMENU,
     pub(crate) menu_visible: bool,
@@ -262,6 +271,9 @@ impl AppWindow {
             always_on_top,
             keep_titlebar_in_fullscreen,
             key_config,
+            wheel_modifiers: Modifiers::default(),
+            wheel_remainder: 0,
+            wheel_steps: std::collections::VecDeque::new(),
             susie_plugin_dir: spi_dir,
             menu: menu_handle,
             menu_visible: true,
@@ -552,21 +564,29 @@ impl AppWindow {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-                let direction = if delta > 0 {
+                let modifiers = Self::current_modifiers();
+                if app.wheel_modifiers != modifiers {
+                    app.wheel_remainder = 0;
+                    app.wheel_modifiers = modifiers;
+                }
+                app.wheel_remainder += i32::from(delta);
+                let steps = app.wheel_remainder / WHEEL_DELTA as i32;
+                app.wheel_remainder %= WHEEL_DELTA as i32;
+                if steps == 0 {
+                    return Some(LRESULT(0));
+                }
+                let direction = if steps > 0 {
                     WheelDirection::Up
                 } else {
                     WheelDirection::Down
                 };
                 let chord = InputChord::Wheel {
                     direction,
-                    modifiers: Self::current_modifiers(),
+                    modifiers,
                 };
                 if let Some(action) = app.key_config.lookup(chord) {
-                    app.execute_action(action);
-                    let hwnd = app.hwnd;
-                    app.defer_ui(move || unsafe {
-                        let _ = UpdateWindow(hwnd);
-                    });
+                    app.wheel_steps
+                        .extend(std::iter::repeat_n(action, steps.unsigned_abs() as usize));
                 }
                 return Some(LRESULT(0));
             }
@@ -715,6 +735,14 @@ impl AppWindow {
 
             self.invalidate();
         }
+    }
+
+    fn execute_wheel_step(&mut self, action: Action) {
+        self.execute_action(action);
+        let hwnd = self.hwnd;
+        self.defer_ui(move || unsafe {
+            let _ = UpdateWindow(hwnd);
+        });
     }
 
     fn execute_action(&mut self, action: Action) {

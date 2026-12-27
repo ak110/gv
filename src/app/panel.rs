@@ -24,6 +24,9 @@ impl AppWindow {
         while let Ok(event) = self.event_receiver.try_recv() {
             match event {
                 crate::document::DocumentEvent::ImageReady => {
+                    if matches!(self.title_state.notice, super::TitleNotice::ImageError(_)) {
+                        self.title_state.notice = super::TitleNotice::None;
+                    }
                     image_changed = true;
                     self.renderer.image_changed();
                     self.invalidate();
@@ -40,6 +43,14 @@ impl AppWindow {
                 }
                 crate::document::DocumentEvent::Error(notice) => {
                     self.show_error_notice(&notice);
+                }
+                crate::document::DocumentEvent::ImageError(notice) => {
+                    self.title_state.notice =
+                        super::TitleNotice::ImageError(crate::util::format_error_text(
+                            &notice.summary,
+                            notice.next_action,
+                            notice.detail.as_deref(),
+                        ));
                 }
             }
         }

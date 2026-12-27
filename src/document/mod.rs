@@ -25,7 +25,7 @@ use crate::file_list::{FileList, NavigationDirection, SortOrder};
 use crate::filter_spec::FilterKind;
 use crate::image::{DecodedImage, DecoderChain};
 use crate::persistent_filter::{FilterOperation, PersistentFilter};
-use crate::prefetch::{PrefetchCoordinator, PrefetchEngine, PrefetchEvent};
+use crate::prefetch::{PrefetchCoordinator, PrefetchEngine};
 
 use self::container::process_single_container;
 use self::edits::{KeptEdit, KeptEdits};
@@ -180,21 +180,11 @@ impl Document {
     }
 
     pub fn process_prefetch_responses(&mut self) {
-        let events = self
+        if let Some(image) = self
             .prefetch_coord
-            .process_responses(self.file_list.current_index(), self.current_image.is_some());
-        for event in events {
-            match event {
-                PrefetchEvent::CurrentImageReady(image) => {
-                    self.set_current_image(Some(image));
-                }
-                PrefetchEvent::Error(error) => {
-                    let _ = self.event_sender.send(DocumentEvent::Error(
-                        ErrorNotice::new("画像を読み込めませんでした", DECODE_FAILED_ACTION)
-                            .with_detail(error),
-                    ));
-                }
-            }
+            .process_responses(self.file_list.current_index(), self.current_image.is_some())
+        {
+            self.set_current_image(Some(image));
         }
     }
 
@@ -967,7 +957,7 @@ impl Document {
                 self.set_current_image(None);
                 self.file_list.mark_failed(index);
                 let msg = format!("{}: {}", source.display_path(), e);
-                let _ = self.event_sender.send(DocumentEvent::Error(
+                let _ = self.event_sender.send(DocumentEvent::ImageError(
                     ErrorNotice::new("画像を読み込めませんでした", DECODE_FAILED_ACTION)
                         .with_detail(msg),
                 ));
