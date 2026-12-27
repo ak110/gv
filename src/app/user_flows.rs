@@ -332,51 +332,6 @@ fn previous_image_and_list_disappear_when_nothing_can_be_shown() {
     app.destroy();
 }
 
-/// ユーザーのクリップボードを書き換えないよう、このプロセスを専用のウィンドウステーションへ移す (pyfltr: allow-comment)
-fn isolate_clipboard() {
-    use windows::core::BOOL;
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn CreateWindowStationW(
-            name: *const u16,
-            flags: u32,
-            access: u32,
-            security: *const std::ffi::c_void,
-        ) -> *mut std::ffi::c_void;
-        safe fn SetProcessWindowStation(station: *mut std::ffi::c_void) -> BOOL;
-        fn CreateDesktopW(
-            name: *const u16,
-            device: *const u16,
-            mode: *const std::ffi::c_void,
-            flags: u32,
-            access: u32,
-            security: *const std::ffi::c_void,
-        ) -> *mut std::ffi::c_void;
-        safe fn SetThreadDesktop(desktop: *mut std::ffi::c_void) -> BOOL;
-    }
-    const GENERIC_ALL: u32 = 0x1000_0000;
-    let null: *const std::ffi::c_void = std::ptr::null();
-    // SAFETY: 省略できる引数にはnullを渡し、デスクトップ名はNUL終端の静的な文字列である。
-    unsafe {
-        let station = CreateWindowStationW(null.cast(), 0, GENERIC_ALL, null);
-        assert!(
-            !station.is_null(),
-            "{}",
-            windows::core::Error::from_thread()
-        );
-        SetProcessWindowStation(station).ok().unwrap();
-        let name = windows::core::w!("default");
-        let desktop = CreateDesktopW(name.0, null.cast(), null, 0, GENERIC_ALL, null);
-        assert!(
-            !desktop.is_null(),
-            "{}",
-            windows::core::Error::from_thread()
-        );
-        SetThreadDesktop(desktop).ok().unwrap();
-    }
-}
-
 #[test]
 fn copied_image_and_selection_can_be_pasted() {
     if !in_child_process(
@@ -385,7 +340,7 @@ fn copied_image_and_selection_can_be_pasted() {
     ) {
         return;
     }
-    isolate_clipboard();
+    crate::test_helpers::assert_isolated_desktop();
     let dir = TempDir::new("clipboard");
     let raw = crate::test_helpers::asymmetric_rgba(7, 5);
     let image = crate::image::DecodedImage {

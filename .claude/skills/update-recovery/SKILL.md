@@ -17,8 +17,7 @@ verified-digest: f1b6ba5b545268436628fce1437b6fa64b9623376d69f6cc84e4045b351392d
 ## 再実行
 
 中断や障害の試験を見直すときは、モデルと実環境の保証範囲を区別するため、`.claude/skills/update-recovery/references/coverage.md`を読む。
-実プロセス試験（`tests/self_update.rs`および`src/updater.rs`の起動試験）はウィンドウを起動するため、ユーザーのデスクトップでは実行せず一時ブランチのWindows CIで判定する。
-Linuxではコンパイルまで行う。
+実プロセス試験を含む通常のテストは専用の非対話ウィンドウステーションとデスクトップ上で動きユーザーの画面にウィンドウを出さないため、Windowsでそのまま実行できる（Linuxではコンパイルまで行い、合否はWindows CIで判定する）。
 
 ```powershell
 mise exec -- cargo test --locked --bin ぐらびゅ updater::

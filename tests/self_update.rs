@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "../src/test_desktop_isolation.rs"]
+mod test_desktop_isolation;
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -35,6 +38,7 @@ fn gv_exe() -> PathBuf {
 
 #[test]
 fn real_process_apply_update_special_chars_and_parent_wait() {
+    test_desktop_isolation::assert_isolated_desktop();
     let root = TestDir::new("special");
     let install = root.path().join("John (Work) & 100% 📁");
     let work = root.path().join("work %TEMP% & (1) 📁");

@@ -50,11 +50,9 @@ agent-basicsの導入は[初回セットアップ](docs/development/development.
 
 ## Windowsテストの実行場所
 
-ウィンドウの開閉でユーザーの作業を妨げないよう、対話中の端末ではWindowsテスト全体を通常の検証に必要な回数だけ実行する。
-非表示でも実際のWin32ウィンドウとDirect2D資源を作成・破棄するテストがある（`src/app/test_support.rs`の`TestApp`、`src/test_helpers.rs`の`HiddenWindow`を使う`src/render/d2d_renderer.rs`のテストなど）。
-Win32、Direct2D、Shell UIなど対話デスクトップの資源を使うテストを追加した場合も同じ条件を適用する。
-再現率の測定などの反復実行は一部のテストでも、プッシュの認可を得た範囲で一時ブランチをプッシュしてWindows CIで行う。
-Linuxの`mise run test`はテストのコンパイルまでなので、この回数制限の対象外とする。
+通常のテスト（`cargo test`・`mise run test`）は起動時に専用の非対話ウィンドウステーションとデスクトップへ移る（`src/test_desktop_isolation.rs`）。そのためログオン中のWindowsでもユーザーの画面にウィンドウを出さず、クリップボードの中身も変更しない。
+実画面とGPUで計測する`mise run bench`と`mise run bench-memory`だけは明示的に実行するときに対話デスクトップを使う。
+Linuxの`mise run test`はテストのコンパイルまでなので、Windowsの実行結果はWindows CIまたはWindows環境で判定する。
 
 ## リリース
 

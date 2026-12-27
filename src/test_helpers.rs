@@ -10,6 +10,13 @@ use crate::file_list::SortOrder;
 use crate::image::{DecodedImage, DecoderChain, StandardDecoder};
 use std::io::Write as _;
 
+#[path = "test_desktop_isolation.rs"]
+mod test_desktop_isolation;
+
+pub use test_desktop_isolation::{
+    ISOLATED_ENV_VAR, assert_isolated_desktop, current_desktop_name, current_window_station_name,
+};
+
 pub struct TempDir(PathBuf);
 
 impl TempDir {
@@ -66,6 +73,7 @@ pub fn in_child_process(name: &str, exe: &Path) -> bool {
     let output = std::process::Command::new(exe)
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, name)
+        .env_remove(ISOLATED_ENV_VAR)
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -887,5 +895,92 @@ impl Drop for StaComGuard {
         // SAFETY: initがS_OK/S_FALSEを返した場合だけ生成されるガードである。
         // RcのPhantomDataにより別スレッドへ移動できず、成功した初期化1回へ解放1回を対応させる。
         unsafe { windows::Win32::System::Com::CoUninitialize() };
+    }
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+
+    #[test]
+    fn test_process_and_fresh_thread_run_on_isolated_desktop_without_helpers() {
+        assert_isolated_desktop();
+        let expected_station = current_window_station_name();
+        let expected_desktop = current_desktop_name();
+
+        let (station, desktop) =
+            std::thread::spawn(|| (current_window_station_name(), current_desktop_name()))
+                .join()
+                .unwrap();
+        assert_eq!(station, expected_station);
+        assert_eq!(desktop, expected_desktop);
+    }
+
+    #[test]
+    fn child_process_inherits_isolated_window_station_and_desktop() {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        assert_isolated_desktop();
+        let expected_station = current_window_station_name();
+        let expected_desktop = current_desktop_name();
+
+        let script = r#"
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class Probe {
+    [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
+    [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint tid);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool GetUserObjectInformationW(IntPtr h, int idx, StringBuilder sb, int len, out int needed);
+    public static string Name(IntPtr h) {
+        var sb = new StringBuilder(256);
+        int n;
+        GetUserObjectInformationW(h, 2, sb, sb.Capacity * 2, out n);
+        return sb.ToString();
+    }
+    public static void Main() {
+        Console.WriteLine(Name(GetProcessWindowStation()) + "|" + Name(GetThreadDesktop(GetCurrentThreadId())));
+    }
+}
+"@
+[Probe]::Main()
+"#;
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        assert_eq!(line, format!("{expected_station}|{expected_desktop}"));
+    }
+
+    #[test]
+    fn all_integration_tests_include_desktop_isolation() {
+        let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let entries = std::fs::read_dir(&tests_dir).expect("testsディレクトリを読めない");
+        let mut checked = 0usize;
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                content.contains("test_desktop_isolation"),
+                "{} が test_desktop_isolation を読み込んでいません。ユーザーの画面にウィンドウを出さないため隔離モジュールを読み込んでください",
+                path.display()
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "tests/ に統合テストが見つかりません");
     }
 }
