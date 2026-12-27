@@ -5,23 +5,25 @@ description: 自己更新の実行ファイルの退避・置換・復元・付�
 verifies:
   - src/updater.rs
   - src/updater/exhaustive.rs
-verified-digest: 17c9849ae4153890bc4ef1d729e815d4d2c95c533e29adf241c2a187f03d6e7d
+verified-digest: f1b6ba5b545268436628fce1437b6fa64b9623376d69f6cc84e4045b351392dd
 ---
 
 # 自己更新の復旧可能性
 
-`src/updater.rs`の`execute_update_with_ops`を`src/updater/exhaustive.rs`の仮想ファイルシステム（`TraceOps`）上で全分岐探索する。
+`src/updater.rs`の`execute_update_with_ops`を`src/updater/exhaustive.rs`の仮想ファイルシステム（`TraceOps`）上で1実行あたり最大2障害まで有界に探索する。
 どの到達状態や途中強制終了後の再実行でも、配置済み新版か旧版を復旧に使えることを確かめる。
 あわせて、必要な配置を終えるまで起動・成功終了に進まないことと、退避なしの単一障害ロールバックで新旧が混在しないことを試験する。
 
 ## 再実行
 
 中断や障害の試験を見直すときは、モデルと実環境の保証範囲を区別するため、`.claude/skills/update-recovery/references/coverage.md`を読む。
-Windowsで次を実行する。
-Linuxではコンパイルまで行い、合否はWindows CIで判定する。
+実プロセス試験（`tests/self_update.rs`および`src/updater.rs`の起動試験）はウィンドウを起動するため、ユーザーのデスクトップでは実行せず一時ブランチのWindows CIで判定する。
+Linuxではコンパイルまで行う。
 
 ```powershell
-mise exec -- cargo test --locked updater::
+mise exec -- cargo test --locked --bin ぐらびゅ updater::
+mise exec -- cargo test --locked --bin ぐらびゅ temp_cleanup::
+mise exec -- cargo test --locked --test self_update
 ```
 
 ## 追従

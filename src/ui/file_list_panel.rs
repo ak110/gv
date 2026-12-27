@@ -12,8 +12,8 @@ pub const FILE_LIST_CONTROL_ID: u16 = 0x100;
 
 const DEFAULT_WIDTH_DIP: i32 = 250;
 
-/// ListViewが列の左右に空ける余白（100%表示時の画素数）。文字がこれを除いた幅を超えると、末尾が省略される。 (pyfltr: allow-comment)
-const COLUMN_PADDING_DIP: i32 = 6;
+/// ListViewが列の左右に空ける余白（100%表示時の画素数、Common Controls v6の左右余白と選択枠を含む）。文字がこれを除いた幅を超えると、末尾が省略される。 (pyfltr: allow-comment)
+const COLUMN_PADDING_DIP: i32 = 16;
 
 const SUBCLASS_ID: usize = 1;
 
@@ -188,6 +188,17 @@ impl FileListPanel {
     }
 
     pub fn format_label(&self, files: &[FileInfo], index: usize, unsaved: bool) -> String {
+        let dpi = unsafe { GetDpiForWindow(self.listview) };
+        self.format_label_for_dpi(files, index, unsaved, dpi)
+    }
+
+    fn format_label_for_dpi(
+        &self,
+        files: &[FileInfo],
+        index: usize,
+        unsaved: bool,
+        dpi: u32,
+    ) -> String {
         let info = &files[index];
         let neighbors: Vec<&str> = [index.checked_sub(1), index.checked_add(1)]
             .into_iter()
@@ -203,7 +214,6 @@ impl FileListPanel {
             let dc = GetDC(Some(self.listview));
             let font = SendMessageW(self.listview, WM_GETFONT, None, None);
             let previous = SelectObject(dc, HGDIOBJ(font.0 as *mut _));
-            let dpi = GetDpiForWindow(self.listview);
             let padding = scale_for_dpi(COLUMN_PADDING_DIP, dpi);
             let limit = self.column_width - padding - text_width(dc, &marks);
             let name = shorten_middle(dc, &info.file_name, &neighbors, limit);
@@ -314,4 +324,88 @@ unsafe extern "system" fn listview_subclass_proc(
     }
 
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_info::FileSource;
+    use crate::test_helpers::HiddenWindow;
+    use crate::ui::font::MonospaceFont;
+    use std::path::PathBuf;
+
+    fn make_file_info(name: &str, marked: bool) -> FileInfo {
+        FileInfo {
+            source: FileSource::File(PathBuf::from(name)),
+            file_name: name.to_string(),
+            file_size: 0,
+            modified: std::time::SystemTime::UNIX_EPOCH,
+            marked,
+            load_failed: false,
+        }
+    }
+
+    #[test]
+    fn formatted_labels_fit_within_v6_listview_text_area_across_dpi_scales() {
+        let host = HiddenWindow::new();
+        let mut panel = FileListPanel::create(host.0);
+        let names = [
+            "short.png",
+            "medium_length_sample_image_01.png",
+            "very_long_filename_for_dpi_confirm_dialog_wrapping_check_0123456789_日本語の長いファイル名確認用テスト画像_01.png",
+            "very_long_filename_for_dpi_confirm_dialog_wrapping_check_0123456789_日本語の長いファイル名確認用テスト画像_02.png",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_01.png",
+        ];
+
+        for dpi in [96_u32, 120, 144, 168, 192] {
+            let font = MonospaceFont::for_dpi(dpi);
+            unsafe {
+                SendMessageW(
+                    panel.listview,
+                    WM_SETFONT,
+                    Some(WPARAM(font.hfont().0 as usize)),
+                    Some(LPARAM(0)),
+                );
+            }
+            panel.width = scale_for_dpi(DEFAULT_WIDTH_DIP, dpi);
+            let sb = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) };
+            let border = unsafe { GetSystemMetricsForDpi(SM_CXBORDER, dpi) } * 2;
+            panel.column_width = (panel.width - sb - border).max(1);
+            let v6_side_padding = scale_for_dpi(12, dpi);
+
+            for marked in [false, true] {
+                let files: Vec<FileInfo> =
+                    names.iter().map(|n| make_file_info(n, marked)).collect();
+                for unsaved in [false, true] {
+                    for idx in 0..files.len() {
+                        let label = panel.format_label_for_dpi(&files, idx, unsaved, dpi);
+                        let wide = crate::util::to_wide(&label);
+                        let drawn_width = unsafe {
+                            let dc = GetDC(Some(panel.listview));
+                            let prev = SelectObject(dc, HGDIOBJ(font.hfont().0));
+                            let w = text_width(dc, &label);
+                            SelectObject(dc, prev);
+                            ReleaseDC(Some(panel.listview), dc);
+                            w
+                        };
+                        let lv_width = unsafe {
+                            SendMessageW(
+                                panel.listview,
+                                LVM_GETSTRINGWIDTHW,
+                                None,
+                                Some(LPARAM(wide.as_ptr() as isize)),
+                            )
+                            .0 as i32
+                        };
+                        let measured = drawn_width.max(lv_width);
+                        assert!(
+                            measured + v6_side_padding <= panel.column_width,
+                            "dpi={dpi} marked={marked} unsaved={unsaved} idx={idx} label={label:?}: measured={measured} + pad={v6_side_padding} > col={}",
+                            panel.column_width
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1234,6 +1234,101 @@ mod tests {
             assert!(err.detail.contains(expected_name), "{err:?}");
         }
     }
+
+    #[test]
+    fn launch_updater_exe_replaces_target_in_special_folder_after_parent_exits() {
+        use std::os::windows::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let current = std::env::current_exe().unwrap();
+        let bin_exe = current
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("ぐらびゅ.exe");
+        if !bin_exe.is_file() {
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "--bin", "ぐらびゅ", "--locked"])
+                .status()
+                .unwrap();
+            assert!(status.success(), "ぐらびゅ.exeのビルド失敗");
+        }
+        assert!(bin_exe.is_file());
+
+        let temp = crate::test_helpers::TempDir::new("launch_updater_real");
+        let root = temp.path();
+        let install = root.join("John (Work) & 100% 📁");
+        let work = root.join("work %TEMP% & (1) 📁");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        let target = install.join("ぐらびゅ.exe");
+        let staged = work.join("update.exe");
+        let extra_src = work.join("ぐらびゅ.default.toml");
+        let extra_dst = install.join("ぐらびゅ.default.toml");
+
+        std::fs::write(&target, b"OLD_PLACEHOLDER").unwrap();
+        std::fs::copy(&bin_exe, &staged).unwrap();
+        std::fs::write(&extra_src, b"NEW_TOML").unwrap();
+        std::fs::write(&extra_dst, b"OLD_TOML").unwrap();
+
+        let mut parent = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Milliseconds 600",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let parent_pid = parent.id();
+
+        launch_updater_exe(&staged, &target, &work, &[extra_src], parent_pid).unwrap();
+
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"OLD_PLACEHOLDER",
+            "親プロセスの終了前に配置先が書き換わった"
+        );
+
+        let _ = parent.wait();
+        let expected_exe = std::fs::read(&staged).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            if std::fs::read(&target).ok().as_deref() == Some(expected_exe.as_slice())
+                && std::fs::read(&extra_dst).ok().as_deref() == Some(b"NEW_TOML".as_slice())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        let dir_name = root.file_name().unwrap().to_os_string();
+        let _ = Command::new("powershell")
+            .env("GV_TEST_DIR_NAME", &dir_name)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-Process | Where-Object { $_.Path -and $_.Path.Contains($env:GV_TEST_DIR_NAME) } | Stop-Process -Force",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        assert_eq!(std::fs::read(&target).unwrap(), expected_exe);
+        assert_eq!(std::fs::read(&extra_dst).unwrap(), b"NEW_TOML");
+    }
 }
 
 #[cfg(test)]

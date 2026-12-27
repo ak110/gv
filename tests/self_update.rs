@@ -51,16 +51,24 @@ fn real_process_apply_update_special_chars_and_parent_wait() {
     std::fs::write(&extra_src, b"NEW_TOML").unwrap();
     std::fs::write(&extra_dst, b"OLD_TOML").unwrap();
 
-    let mut parent = Command::new("cmd.exe")
-        .args(["/c", "exit 0"])
+    let mut parent = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Milliseconds 600",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
     let parent_pid = parent.id();
 
     let stderr_log = root.path().join("apply_stderr.log");
     let stderr_file = std::fs::File::create(&stderr_log).unwrap();
-    let status = Command::new(&staged)
+    let mut updater = Command::new(&staged)
         .args([
             "--apply-update",
             "--no-ui",
@@ -77,9 +85,18 @@ fn real_process_apply_update_special_chars_and_parent_wait() {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::from(stderr_file))
-        .status()
+        .spawn()
         .unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        b"OLD_PLACEHOLDER",
+        "親プロセスの終了前に配置先が書き換わった"
+    );
+
     let _ = parent.wait();
+    let status = updater.wait().unwrap();
 
     assert!(
         status.success(),
