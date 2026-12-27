@@ -1,3 +1,4 @@
+use crate::file_list::Navigation;
 use windows::Win32::Foundation::HWND;
 
 use super::{AppWindow, next_action};
@@ -157,19 +158,37 @@ impl AppWindow {
         );
     }
 
-    pub(crate) fn navigate_with_guard(
-        &mut self,
-        navigate: impl FnOnce(&mut crate::document::Document) + 'static,
-    ) {
+    pub(crate) fn navigate_with_guard(&mut self, navigation: Navigation) {
         if !self.document.leaving_exceeds_edit_memory() {
-            self.change_image(navigate);
+            self.apply_navigation(navigation, false);
+            return;
+        }
+        if self
+            .document
+            .file_list()
+            .navigation_target(navigation)
+            .is_none()
+        {
             return;
         }
         self.stop_slideshow();
         let prompt = self.discard_current_prompt(LEAVE);
-        self.after_discard_confirmed(prompt, |app| {
-            app.change_image(|document| document.navigate_discarding_edit(navigate));
+        self.after_discard_confirmed(prompt, move |app| {
+            app.apply_navigation(navigation, true);
         });
+    }
+
+    fn apply_navigation(&mut self, navigation: Navigation, discard: bool) {
+        let edited = self.document.is_edited();
+        let moved = if discard {
+            self.document.navigate_discarding_edit(navigation)
+        } else {
+            self.document.navigate(navigation)
+        };
+        if moved {
+            self.carry_over_selection(edited);
+        }
+        self.process_document_events();
     }
 }
 
@@ -247,7 +266,7 @@ mod tests {
             .iter()
             .position(|file| file.file_name == "0.png")
             .unwrap();
-        app.with_app(|state| state.navigate_with_guard(move |d| d.navigate_to(index)));
+        app.with_app(|state| state.navigate_with_guard(Navigation::To(index)));
         assert!(shows_edit(&app));
 
         let out = dir.join("saved.png");
@@ -394,7 +413,7 @@ mod tests {
                 .iter()
                 .position(|file| file.file_name == name)
                 .unwrap();
-            app.with_app(|state| state.navigate_with_guard(move |d| d.navigate_to(index)));
+            app.with_app(|state| state.navigate_with_guard(Navigation::To(index)));
         };
         show("0.png");
         app.with_app(|state| state.document.mark_current_edit_saved());
@@ -517,6 +536,42 @@ mod tests {
     }
 
     #[test]
+    fn skipping_failed_images_back_to_current_keeps_edit_and_selection() {
+        let dir = TempDir::new("navigation_failed");
+        std::fs::write(dir.join("1.png"), b"invalid png").unwrap();
+        let app = open_images(&dir, 1);
+        act(&app, Action::NavigateForward);
+        assert!(app.borrow().document.file_list().files()[1].load_failed);
+        act(&app, Action::NavigateFirst);
+        edit(&app);
+        app.with_app(AppWindow::on_paint);
+        app.drag_select((0, 0), (3, 3));
+        let selected = app.borrow().selection.current_rect().unwrap();
+        app.with_app(|state| state.document.set_edit_memory_limit(0));
+        for action in [
+            Action::NavigateForward,
+            Action::NavigateBack,
+            Action::Navigate50Forward,
+            Action::NavigateNextMark,
+            Action::NavigatePrevFolder,
+            Action::ShuffleAll,
+            Action::ShuffleGroups,
+        ] {
+            with_test_driver(
+                move |_| panic!("unexpected prompt for {action:?}"),
+                || act(&app, action),
+            );
+            assert!(shows_edit(&app), "{action:?}");
+            assert_eq!(
+                app.borrow().selection.current_rect(),
+                Some(selected),
+                "{action:?}"
+            );
+        }
+        app.destroy();
+    }
+
+    #[test]
     fn navigation_asks_only_when_edit_does_not_fit_in_memory() {
         let dir = TempDir::new("edit_limit");
         let app = open_images(&dir, 3);
@@ -524,6 +579,9 @@ mod tests {
         edit(&app);
         act(&app, Action::NavigateForward);
         edit(&app);
+        app.with_app(AppWindow::on_paint);
+        app.drag_select((0, 0), (3, 3));
+        let selected = app.borrow().selection.current_rect().unwrap();
         app.with_app(|state| state.slideshow_active = true);
         with_test_driver(cancel_test_dialog, || {
             app.with_app(AppWindow::on_slideshow_timer);
@@ -532,7 +590,9 @@ mod tests {
         assert_eq!(app.borrow().document.file_list().current_index(), Some(1));
         assert!(shows_edit(&app));
 
+        assert_eq!(app.borrow().selection.current_rect(), Some(selected));
         with_test_driver(confirm_test_dialog, || act(&app, Action::NavigateForward));
+        assert!(app.borrow().selection.current_rect().is_none());
         assert_eq!(app.borrow().document.file_list().current_index(), Some(2));
         act(&app, Action::NavigateBack);
         assert!(!shows_edit(&app));

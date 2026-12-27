@@ -1,3 +1,4 @@
+use crate::file_list::Navigation;
 use windows::Win32::Foundation::{LPARAM, LRESULT};
 use windows::Win32::Graphics::Gdi::UpdateWindow;
 use windows::Win32::UI::Controls::{
@@ -169,7 +170,7 @@ impl AppWindow {
                     if self.document.file_list().current_index() != Some(target) {
                         self.begin_user_operation();
                         self.stop_slideshow();
-                        self.navigate_with_guard(move |document| document.navigate_to(target));
+                        self.navigate_with_guard(Navigation::To(target));
                     }
                 }
                 LRESULT(0)

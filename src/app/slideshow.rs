@@ -1,3 +1,4 @@
+use crate::file_list::Navigation;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::AppWindow;
@@ -50,13 +51,13 @@ impl AppWindow {
 
         if at_end {
             if self.slideshow_repeat {
-                self.navigate_with_guard(crate::document::Document::navigate_first);
+                self.navigate_with_guard(Navigation::To(0));
             } else {
                 self.stop_slideshow();
             }
             return;
         }
-        self.navigate_with_guard(|document| document.navigate_relative(1));
+        self.navigate_with_guard(Navigation::Relative(1));
     }
 
     pub(crate) fn adjust_slideshow_interval(&mut self, delta_ms: i32) {

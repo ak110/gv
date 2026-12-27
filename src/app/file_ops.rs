@@ -528,6 +528,7 @@ impl AppWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::file_list::Navigation;
     use crate::test_helpers::{assert_same_image, decode_file};
     use std::io::Write;
 
@@ -719,7 +720,7 @@ mod tests {
         app.with_app(|state| state.document.expand_all_pending_sync());
         assert_eq!(app.borrow().document.file_list().len(), 4);
         for index in 0..4 {
-            app.with_app(|state| state.document.navigate_to(index));
+            app.with_app(|state| state.document.navigate(Navigation::To(index)));
             app.with_app(|state| state.document.mark_current());
         }
         app.with_app(super::super::AppWindow::process_document_events);
@@ -757,7 +758,7 @@ mod tests {
             .collect();
         assert_eq!(current_indices.len(), 3);
         for index in current_indices {
-            app.with_app(|state| state.document.navigate_to(index));
+            app.with_app(|state| state.document.navigate(Navigation::To(index)));
             app.with_app(super::super::AppWindow::process_document_events);
             let (targets, skipped) = app.with_app(|state| state.marked_targets(false));
             assert_eq!((targets.len(), skipped), (1, 3));
@@ -810,7 +811,7 @@ mod tests {
         std::fs::create_dir(&output_dir).unwrap();
         let output = output_dir.join("destination.dat");
         for index in 0..sources.len() {
-            app.with_app(|state| state.document.navigate_to(index));
+            app.with_app(|state| state.document.navigate(Navigation::To(index)));
             app.with_app(super::super::AppWindow::process_document_events);
             let expected = app.borrow().document.read_file_data_current().unwrap();
             std::fs::write(&output, b"original").unwrap();
@@ -894,7 +895,7 @@ mod tests {
             .iter()
             .position(|source| matches!(source, FileSource::File(_)))
             .unwrap();
-        app.with_app(|state| state.document.navigate_to(normal_index));
+        app.with_app(|state| state.document.navigate(Navigation::To(normal_index)));
         app.with_app(super::super::AppWindow::process_document_events);
         let destination = dir.join("copies");
         std::fs::create_dir(&destination).unwrap();
@@ -920,7 +921,7 @@ mod tests {
             .iter()
             .position(|source| matches!(source, FileSource::PdfPage { .. }))
             .unwrap();
-        app.with_app(|state| state.document.navigate_to(pdf_index));
+        app.with_app(|state| state.document.navigate(Navigation::To(pdf_index)));
         app.with_app(super::super::AppWindow::process_document_events);
         let single_dir = dir.join("single");
         std::fs::create_dir(&single_dir).unwrap();
@@ -946,6 +947,7 @@ mod shell_action_acceptance {
     use crate::action::Action;
     use crate::app::test_support::TestApp;
     use crate::file_info::{FileInfo, FileSource};
+    use crate::file_list::Navigation;
     use crate::shell::file_operations::test_driver::with_selected_path_and_real_operations;
     use crate::test_helpers::{TempDir, solid_image, write_png};
     use std::path::{Path, PathBuf};
@@ -988,9 +990,9 @@ mod shell_action_acceptance {
         let destination = destination_dir.join("renamed.png");
         app.with_app(|state| {
             state.document.mark_current();
-            state.document.navigate_to(1);
+            state.document.navigate(Navigation::To(1));
             state.document.mark_current();
-            state.document.navigate_to(0);
+            state.document.navigate(Navigation::To(0));
         });
         app.with_app(AppWindow::begin_user_operation);
         let captured = with_selected_path_and_real_operations(destination.clone(), || {
@@ -1084,9 +1086,9 @@ mod shell_action_acceptance {
         app.with_app(|state| {
             state.document.append_test_file(info);
             state.document.mark_current();
-            state.document.navigate_to(1);
+            state.document.navigate(Navigation::To(1));
             state.document.mark_current();
-            state.document.navigate_to(0);
+            state.document.navigate(Navigation::To(0));
         });
         assert_eq!(app.borrow().document.file_list().marked_count(), 3);
         app.with_app(AppWindow::begin_user_operation);

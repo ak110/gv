@@ -41,6 +41,7 @@ use crate::archive::ArchiveManager;
 use crate::config::Config;
 use crate::document::{Document, DocumentEvent};
 use crate::extension_registry::ExtensionRegistry;
+use crate::file_list::Navigation;
 use crate::image::{DecoderChain, StandardDecoder};
 use crate::render::D2DRenderer;
 use crate::render::d2d_renderer::DrawOutcome;
@@ -758,14 +759,14 @@ impl AppWindow {
         }
 
         match action {
-            Action::NavigateBack => self.navigate_with_guard(|d| d.navigate_relative(-1)),
-            Action::NavigateForward => self.navigate_with_guard(|d| d.navigate_relative(1)),
-            Action::Navigate5Back => self.navigate_with_guard(|d| d.navigate_relative(-5)),
-            Action::Navigate5Forward => self.navigate_with_guard(|d| d.navigate_relative(5)),
-            Action::Navigate50Back => self.navigate_with_guard(|d| d.navigate_relative(-50)),
-            Action::Navigate50Forward => self.navigate_with_guard(|d| d.navigate_relative(50)),
-            Action::NavigateFirst => self.navigate_with_guard(Document::navigate_first),
-            Action::NavigateLast => self.navigate_with_guard(Document::navigate_last),
+            Action::NavigateBack => self.navigate_with_guard(Navigation::Relative(-1)),
+            Action::NavigateForward => self.navigate_with_guard(Navigation::Relative(1)),
+            Action::Navigate5Back => self.navigate_with_guard(Navigation::Relative(-5)),
+            Action::Navigate5Forward => self.navigate_with_guard(Navigation::Relative(5)),
+            Action::Navigate50Back => self.navigate_with_guard(Navigation::Relative(-50)),
+            Action::Navigate50Forward => self.navigate_with_guard(Navigation::Relative(50)),
+            Action::NavigateFirst => self.navigate_with_guard(Navigation::To(0)),
+            Action::NavigateLast => self.navigate_with_guard(Navigation::Last),
 
             Action::DisplayAutoShrink => self.action_display_auto_shrink(),
             Action::DisplayAutoFit => self.action_display_auto_fit(),
@@ -785,13 +786,13 @@ impl AppWindow {
             Action::MarkUnset => self.action_mark_unset(),
             Action::MarkInvertAll => self.action_mark_invert_all(),
             Action::MarkInvertToHere => self.action_mark_invert_to_here(),
-            Action::NavigatePrevMark => self.navigate_with_guard(Document::navigate_prev_mark),
-            Action::NavigateNextMark => self.navigate_with_guard(Document::navigate_next_mark),
+            Action::NavigatePrevMark => self.navigate_with_guard(Navigation::PrevMark),
+            Action::NavigateNextMark => self.navigate_with_guard(Navigation::NextMark),
             Action::RemoveFromList => self.action_remove_from_list(),
             Action::MarkedRemoveFromList => self.action_marked_remove_from_list(),
 
-            Action::NavigatePrevFolder => self.navigate_with_guard(Document::navigate_prev_folder),
-            Action::NavigateNextFolder => self.navigate_with_guard(Document::navigate_next_folder),
+            Action::NavigatePrevFolder => self.navigate_with_guard(Navigation::PrevFolder),
+            Action::NavigateNextFolder => self.navigate_with_guard(Navigation::NextFolder),
 
             Action::OpenFile => self.action_open_file(),
             Action::OpenFolder => self.action_open_folder(),
@@ -832,8 +833,8 @@ impl AppWindow {
             Action::BookmarkLoad => self.action_bookmark_load(),
             Action::NavigateToPage => self.action_navigate_to_page(),
 
-            Action::SortNavigateBack => self.navigate_with_guard(Document::sort_navigate_back),
-            Action::SortNavigateForward => self.action_sort_navigate_forward(),
+            Action::SortNavigateBack => self.navigate_with_guard(Navigation::SortedBack),
+            Action::SortNavigateForward => self.navigate_with_guard(Navigation::SortedForward),
 
             Action::ShuffleAll => self.action_shuffle_all(),
             Action::ShuffleGroups => self.action_shuffle_groups(),

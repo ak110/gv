@@ -1,20 +1,16 @@
 use super::{AppWindow, discard, next_action};
 use crate::document::Document;
+use crate::file_list::Navigation;
 
 impl AppWindow {
-    pub(super) fn action_sort_navigate_forward(&mut self) {
-        self.navigate_with_guard(Document::sort_navigate_forward);
-    }
-
     pub(super) fn change_image(&mut self, f: impl FnOnce(&mut Document)) {
-        self.before_image_change();
-        self.carry_over_selection();
+        self.carry_over_selection(self.document.is_edited());
         f(&mut self.document);
         self.process_document_events();
     }
 
-    pub(crate) fn carry_over_selection(&mut self) {
-        if !self.selection.is_selected() {
+    pub(super) fn carry_over_selection(&mut self, edited: bool) {
+        if edited || !self.selection.is_selected() {
             self.selection.deselect();
         }
     }
@@ -34,7 +30,7 @@ impl AppWindow {
                 {
                     let index = (page.saturating_sub(1)).min(total - 1);
                     app.stop_slideshow();
-                    app.navigate_with_guard(move |document| document.navigate_to(index));
+                    app.navigate_with_guard(Navigation::To(index));
                 }
             },
         );
@@ -42,23 +38,19 @@ impl AppWindow {
 }
 
 impl AppWindow {
-    pub(super) fn before_image_change(&mut self) {
-        if self.document.is_edited() {
-            self.selection.deselect();
-        }
-    }
-
     pub(super) fn action_reload(&mut self) {
         let prompt = self.discard_current_prompt(discard::RELOAD);
         self.after_discard_confirmed(prompt, |app| app.change_image(Document::reload));
     }
 
     pub(super) fn action_shuffle_groups(&mut self) {
-        self.navigate_with_guard(Document::shuffle_groups);
+        self.document.shuffle_groups();
+        self.process_document_events();
     }
 
     pub(super) fn action_shuffle_all(&mut self) {
-        self.navigate_with_guard(Document::shuffle_all);
+        self.document.shuffle_all();
+        self.process_document_events();
     }
 
     pub(super) fn action_navigate_to_page(&mut self) {

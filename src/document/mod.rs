@@ -21,7 +21,7 @@ use rayon::prelude::*;
 use crate::archive::ArchiveManager;
 use crate::extension_registry::ExtensionRegistry;
 use crate::file_info::FileSource;
-use crate::file_list::{FileList, NavigationDirection, SortOrder};
+use crate::file_list::{FileList, Navigation, NavigationDirection, SortOrder};
 use crate::filter_spec::FilterKind;
 use crate::image::{DecodedImage, DecoderChain};
 use crate::persistent_filter::{FilterOperation, PersistentFilter};
@@ -397,7 +397,7 @@ impl Document {
         self.file_list.sort_current();
 
         if self.file_list.len() > 0 {
-            self.file_list.navigate_first();
+            self.file_list.navigate(Navigation::To(0));
         }
         let _ = self.event_sender.send(DocumentEvent::FileListChanged);
 
@@ -861,36 +861,13 @@ impl Document {
         self.open_multiple(&[folder.to_path_buf()])
     }
 
-    pub fn navigate_relative(&mut self, offset: isize) {
-        self.last_navigation_direction = if offset >= 0 {
-            NavigationDirection::Forward
-        } else {
-            NavigationDirection::Backward
-        };
-        if self.file_list.navigate_relative(offset) {
-            self.load_current();
+    pub fn navigate(&mut self, navigation: Navigation) -> bool {
+        if !self.file_list.navigate(navigation) {
+            return false;
         }
-    }
-
-    pub fn navigate_first(&mut self) {
-        self.last_navigation_direction = NavigationDirection::Forward;
-        if self.file_list.navigate_first() {
-            self.load_current();
-        }
-    }
-
-    pub fn navigate_to(&mut self, index: usize) {
-        self.last_navigation_direction = NavigationDirection::Forward;
-        if self.file_list.navigate_to(index) {
-            self.load_current();
-        }
-    }
-
-    pub fn navigate_last(&mut self) {
-        self.last_navigation_direction = NavigationDirection::Backward;
-        if self.file_list.navigate_last() {
-            self.load_current();
-        }
+        self.last_navigation_direction = navigation.direction();
+        self.load_current();
+        true
     }
 
     fn load_current(&mut self) {
@@ -1084,42 +1061,6 @@ impl Document {
         self.file_list.invert_marks_to_here();
     }
 
-    pub fn navigate_prev_mark(&mut self) {
-        self.last_navigation_direction = NavigationDirection::Backward;
-        if self.file_list.navigate_prev_mark() {
-            self.load_current();
-        }
-    }
-
-    pub fn navigate_next_mark(&mut self) {
-        self.last_navigation_direction = NavigationDirection::Forward;
-        if self.file_list.navigate_next_mark() {
-            self.load_current();
-        }
-    }
-
-    pub fn navigate_prev_folder(&mut self) {
-        self.last_navigation_direction = NavigationDirection::Forward;
-        if self.file_list.navigate_prev_folder() {
-            self.load_current();
-        }
-    }
-
-    pub fn navigate_next_folder(&mut self) {
-        self.last_navigation_direction = NavigationDirection::Forward;
-        if self.file_list.navigate_next_folder() {
-            self.load_current();
-        }
-    }
-
-    pub fn sort_navigate_back(&mut self) {
-        self.last_navigation_direction = NavigationDirection::Backward;
-        let order = self.file_list.sort_order();
-        if self.file_list.sorted_navigate(-1, order) {
-            self.load_current();
-        }
-    }
-
     pub fn shuffle_all(&mut self) {
         self.file_list.shuffle_all();
         self.after_list_change();
@@ -1128,14 +1069,6 @@ impl Document {
     pub fn shuffle_groups(&mut self) {
         self.file_list.shuffle_groups();
         self.after_list_change();
-    }
-
-    pub fn sort_navigate_forward(&mut self) {
-        self.last_navigation_direction = NavigationDirection::Forward;
-        let order = self.file_list.sort_order();
-        if self.file_list.sorted_navigate(1, order) {
-            self.load_current();
-        }
     }
 
     pub fn remove_current_from_list(&mut self) {
@@ -1265,9 +1198,9 @@ impl Document {
             }
         });
         if let Some(index) = target {
-            self.file_list.navigate_to(index);
+            self.file_list.navigate(Navigation::To(index));
         } else {
-            self.file_list.navigate_last();
+            self.file_list.navigate(Navigation::Last);
         }
         if !has_containers {
             let _ = self.event_sender.send(DocumentEvent::FileListChanged);
@@ -1366,15 +1299,16 @@ impl Document {
     }
 
     /// `navigate`の後も同じ画像を表示している時は、その編集を捨てずに残す。 (pyfltr: allow-comment)
-    pub fn navigate_discarding_edit(&mut self, navigate: impl FnOnce(&mut Self)) {
+    pub fn navigate_discarding_edit(&mut self, navigation: Navigation) -> bool {
         let left = self.current_source().cloned();
-        navigate(self);
+        let moved = self.navigate(navigation);
         if self.current_source() != left.as_ref()
             && let Some(left) = left
         {
             self.kept_edits.take(&left);
             let _ = self.event_sender.send(DocumentEvent::UnsavedEditsChanged);
         }
+        moved
     }
 
     pub fn persistent_filter(&self) -> &PersistentFilter {
@@ -1439,7 +1373,7 @@ mod tests {
         let (mut doc, _rx) = test_document();
         doc.open_multiple(&[a.clone(), b.clone(), c.clone(), bookmark.clone()])
             .unwrap();
-        doc.navigate_to(2);
+        doc.navigate(Navigation::To(2));
         let saved = doc.bookmark_snapshot();
         assert_eq!(saved.entries[1], saved.entries[2]);
         crate::bookmark::save_bookmark(&bookmark, &saved.entries, saved.index).unwrap();
@@ -1449,7 +1383,7 @@ mod tests {
             }
             doc.open(&bookmark).unwrap();
             assert_eq!(doc.current_source().unwrap().file_path(), Some(b.as_path()));
-            doc.navigate_relative(1);
+            doc.navigate(Navigation::Relative(1));
             assert_eq!(doc.current_source().unwrap().file_path(), Some(c.as_path()));
         }
     }
@@ -1525,7 +1459,7 @@ mod tests {
             .iter()
             .position(|f| f.source.file_path().is_some())
             .unwrap();
-        doc.navigate_to(index);
+        doc.navigate(Navigation::To(index));
         let saved = doc.bookmark_snapshot();
         crate::bookmark::save_bookmark(&bookmark, &saved.entries, saved.index).unwrap();
 
@@ -1574,7 +1508,7 @@ mod tests {
         doc.expansion_dispatch = Some(dispatch);
 
         doc.open_containers(&paths).unwrap();
-        doc.navigate_last();
+        doc.navigate(Navigation::Last);
         assert!(doc.current_image().is_none());
         let snapshot = doc.bookmark_snapshot();
         assert_eq!(doc.current_image().unwrap().data, black);
@@ -1637,7 +1571,7 @@ mod tests {
         let (queued, queued_dir) = stale_result("queued", 0);
         old.tx.send(queued).unwrap();
 
-        doc.navigate_last();
+        doc.navigate(Navigation::Last);
         check(&doc, (1, true));
         assert_eq!(
             doc.pending_navigation_intent,
@@ -1757,7 +1691,7 @@ mod tests {
         events.try_iter().for_each(drop);
 
         assert_eq!(doc.file_list().current_index(), Some(0));
-        doc.navigate_relative(2);
+        doc.navigate(Navigation::Relative(2));
         assert_eq!(doc.file_list().current_index(), Some(2));
         assert!(
             events
@@ -1765,7 +1699,7 @@ mod tests {
                 .any(|event| matches!(event, DocumentEvent::NavigationChanged { index: 2 }))
         );
         assert_eq!(doc.current_image().unwrap().data, [20, 255, 255, 255]);
-        doc.navigate_relative(-1);
+        doc.navigate(Navigation::Relative(-1));
         assert_eq!(doc.file_list().current_index(), Some(1));
         assert!(
             events
@@ -1782,10 +1716,10 @@ mod tests {
         let (mut doc, _rx) = test_document();
         doc.open_folder(&dir).unwrap();
 
-        doc.navigate_last();
+        doc.navigate(Navigation::Last);
         assert_eq!(doc.file_list().current_index(), Some(4));
         assert_eq!(doc.current_image().unwrap().data, [40, 255, 255, 255]);
-        doc.navigate_first();
+        doc.navigate(Navigation::To(0));
         assert_eq!(doc.file_list().current_index(), Some(0));
         assert_eq!(doc.current_image().unwrap().data, [255, 255, 255, 255]);
     }
@@ -1798,7 +1732,7 @@ mod tests {
         doc.open_folder(&dir).unwrap();
         events.try_iter().for_each(drop);
 
-        doc.navigate_to(3);
+        doc.navigate(Navigation::To(3));
         assert_eq!(doc.file_list().current_index(), Some(3));
         assert!(
             events
@@ -1836,7 +1770,7 @@ mod tests {
             for size in [(6, 3), (3, 6)] {
                 let page = doc.current_image().unwrap();
                 assert_eq!((page.width, page.height), size, "{name}");
-                doc.navigate_relative(1);
+                doc.navigate(Navigation::Relative(1));
             }
         }
         assert!(!Document::is_pdf(Path::new("test.png")));
@@ -1911,9 +1845,9 @@ mod tests {
                 .expect("prefetch timed out");
             doc.process_prefetch_responses();
         }
-        doc.navigate_relative(1);
+        doc.navigate(Navigation::Relative(1));
         assert_eq!(current(&doc), expected[1], "prefetched");
-        doc.navigate_relative(-1);
+        doc.navigate(Navigation::Relative(-1));
         assert_eq!(current(&doc), expected[0], "back");
         doc.reload();
         assert_eq!(current(&doc), expected[0], "reload");
@@ -1921,7 +1855,7 @@ mod tests {
         let (mut zip_doc, _rx) = test_document();
         zip_doc.open(&zip_path).unwrap();
         assert_eq!(current(&zip_doc), expected[0], "archive");
-        zip_doc.navigate_relative(1);
+        zip_doc.navigate(Navigation::Relative(1));
         assert_eq!(current(&zip_doc), expected[1], "archive next");
 
         drop(doc);
@@ -1957,7 +1891,7 @@ mod tests {
                     Some(color.to_vec()),
                     "{name}"
                 );
-                doc.navigate_relative(1);
+                doc.navigate(Navigation::Relative(1));
             }
         }
     }
@@ -2015,7 +1949,7 @@ mod tests {
         assert!(notified());
         edit(&mut doc);
         assert!(notified());
-        doc.navigate_discarding_edit(|doc| doc.navigate_to(1));
+        doc.navigate_discarding_edit(Navigation::To(1));
         assert!(notified());
         assert!(!doc.has_any_unsaved_edit());
     }
@@ -2097,7 +2031,7 @@ mod tests {
         assert_eq!(doc.file_list().marked_indices(), [1]);
         assert_eq!(doc.file_list().files()[0].file_name, "image_001.png");
         assert_eq!(doc.file_list().files()[1].file_name, "image_002.png");
-        doc.navigate_to(1);
+        doc.navigate(Navigation::To(1));
         std::fs::rename(dir.join("image_002.png"), dir.join("moved2.png")).unwrap();
         doc.remove_current_from_list();
         assert_eq!(doc.file_list().len(), 1);
@@ -2230,7 +2164,7 @@ mod tests {
         assert!(doc.prefetch_coord.generation().unwrap() > old_generation);
         assert_eq!(doc.current_image().unwrap().data, vec![10, 20, 30, 255]);
 
-        assert!(doc.file_list.navigate_to(1));
+        assert!(doc.file_list.navigate(Navigation::To(1)));
         doc.current_image = None;
         for _ in event_rx.try_iter() {}
         release_tx.send(()).unwrap();

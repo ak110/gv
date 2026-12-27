@@ -13,7 +13,7 @@ pub mod navigation;
 mod random;
 mod sort;
 
-pub use navigation::NavigationDirection;
+pub use navigation::{Navigation, NavigationDirection};
 pub use sort::SortOrder;
 
 use groups::{compute_group_layout, group_key};
@@ -142,51 +142,69 @@ impl FileList {
         }
     }
 
-    pub fn navigate_relative(&mut self, offset: isize) -> bool {
+    pub fn navigation_target(&self, navigation: Navigation) -> Option<usize> {
         let len = self.files.len();
         if len == 0 {
-            return false;
+            return None;
         }
         let current = self.current_index.unwrap_or(0);
+        let target = match navigation {
+            Navigation::To(index) => index,
+            Navigation::Last => len - 1,
+            Navigation::Relative(offset) => {
+                let mut index = (current as isize + offset).rem_euclid(len as isize) as usize;
+                let step = if offset < 0 { -1 } else { 1 };
+                for _ in 0..len {
+                    if !self.files[index].load_failed {
+                        break;
+                    }
+                    index = (index as isize + step).rem_euclid(len as isize) as usize;
+                }
+                if self.files[index].load_failed || index == current {
+                    return None;
+                }
+                index
+            }
+            Navigation::PrevMark => (1..len)
+                .map(|offset| (current + len - offset) % len)
+                .find(|&index| self.files[index].marked)?,
+            Navigation::NextMark => (1..len)
+                .map(|offset| (current + offset) % len)
+                .find(|&index| self.files[index].marked)?,
+            Navigation::PrevFolder | Navigation::NextFolder => {
+                let (first, groups) = compute_group_layout(&self.files);
+                if first.len() <= 1 {
+                    return None;
+                }
+                let step = if matches!(navigation, Navigation::PrevFolder) {
+                    first.len() - 1
+                } else {
+                    1
+                };
+                first[(groups[current] + step) % first.len()]
+            }
+            Navigation::SortedBack | Navigation::SortedForward => {
+                let current = self.current_index?;
+                let mut indices: Vec<_> = (0..len).collect();
+                indices.sort_by(|&a, &b| self.sort_order().compare(&self.files[a], &self.files[b]));
+                let pos = indices.iter().position(|&index| index == current)?;
+                let step = if matches!(navigation, Navigation::SortedBack) {
+                    len - 1
+                } else {
+                    1
+                };
+                indices[(pos + step) % len]
+            }
+        };
+        (target < len && Some(target) != self.current_index).then_some(target)
+    }
 
-        let mut target = ((current as isize + offset) % len as isize + len as isize) as usize % len;
-
-        let step: isize = if offset >= 0 { 1 } else { -1 };
-
-        let mut attempts = 0;
-        while self.files[target].load_failed && attempts < len {
-            target = ((target as isize + step) % len as isize + len as isize) as usize % len;
-            attempts += 1;
-        }
-        if attempts >= len {
+    pub fn navigate(&mut self, navigation: Navigation) -> bool {
+        let Some(target) = self.navigation_target(navigation) else {
             return false;
-        }
-
-        if target == current {
-            return false;
-        }
+        };
         self.current_index = Some(target);
         true
-    }
-
-    pub fn navigate_to(&mut self, index: usize) -> bool {
-        if index < self.files.len() && self.current_index != Some(index) {
-            self.current_index = Some(index);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn navigate_first(&mut self) -> bool {
-        self.navigate_to(0)
-    }
-
-    pub fn navigate_last(&mut self) -> bool {
-        if self.files.is_empty() {
-            return false;
-        }
-        self.navigate_to(self.files.len() - 1)
     }
 
     pub fn sort(&mut self, order: SortOrder) {
@@ -397,110 +415,6 @@ impl FileList {
         removed
     }
 
-    pub fn navigate_prev_mark(&mut self) -> bool {
-        let current = self.current_index.unwrap_or(0);
-        let len = self.files.len();
-        if len == 0 {
-            return false;
-        }
-        for offset in 1..len {
-            let idx = (current + len - offset) % len;
-            if self.files[idx].marked {
-                self.current_index = Some(idx);
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn navigate_next_mark(&mut self) -> bool {
-        let current = self.current_index.unwrap_or(0);
-        let len = self.files.len();
-        if len == 0 {
-            return false;
-        }
-        for offset in 1..len {
-            let idx = (current + offset) % len;
-            if self.files[idx].marked {
-                self.current_index = Some(idx);
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn navigate_prev_folder(&mut self) -> bool {
-        if self.files.is_empty() {
-            return false;
-        }
-        let current = self.current_index.unwrap_or(0);
-        let (group_first_indices, file_group_idx) = compute_group_layout(&self.files);
-        let total_groups = group_first_indices.len();
-        if total_groups <= 1 {
-            return false;
-        }
-
-        let current_group = file_group_idx[current];
-        let target_group = if current_group == 0 {
-            total_groups - 1
-        } else {
-            current_group - 1
-        };
-        let target = group_first_indices[target_group];
-        if target == current {
-            return false;
-        }
-        self.current_index = Some(target);
-        true
-    }
-
-    pub fn navigate_next_folder(&mut self) -> bool {
-        if self.files.is_empty() {
-            return false;
-        }
-        let current = self.current_index.unwrap_or(0);
-        let (group_first_indices, file_group_idx) = compute_group_layout(&self.files);
-        let total_groups = group_first_indices.len();
-        if total_groups <= 1 {
-            return false;
-        }
-
-        let current_group = file_group_idx[current];
-        let target_group = (current_group + 1) % total_groups;
-        let target = group_first_indices[target_group];
-        if target == current {
-            return false;
-        }
-        self.current_index = Some(target);
-        true
-    }
-
-    pub fn sorted_navigate(&mut self, direction: isize, sort_order: SortOrder) -> bool {
-        let Some(current) = self.current_index else {
-            return false;
-        };
-        if self.files.is_empty() {
-            return false;
-        }
-
-        let mut sorted_indices: Vec<usize> = (0..self.files.len()).collect();
-        sorted_indices.sort_by(|&a, &b| sort_order.compare(&self.files[a], &self.files[b]));
-
-        let pos = sorted_indices.iter().position(|&i| i == current);
-        let Some(pos) = pos else {
-            return false;
-        };
-
-        let new_pos = (pos as isize + direction).rem_euclid(sorted_indices.len() as isize) as usize;
-        let target = sorted_indices[new_pos];
-
-        if target == current {
-            return false;
-        }
-        self.current_index = Some(target);
-        true
-    }
-
     pub fn files(&self) -> &[FileInfo] {
         &self.files
     }
@@ -631,16 +545,16 @@ mod tests {
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
 
-        assert!(fl.navigate_relative(-1));
+        assert!(fl.navigate(Navigation::Relative(-1)));
         assert_eq!(fl.current_index(), Some(2));
 
-        assert!(fl.navigate_relative(1));
+        assert!(fl.navigate(Navigation::Relative(1)));
         assert_eq!(fl.current_index(), Some(0));
 
-        fl.navigate_to(1);
-        assert!(fl.navigate_relative(1));
+        fl.navigate(Navigation::To(1));
+        assert!(fl.navigate(Navigation::Relative(1)));
         assert_eq!(fl.current_index(), Some(2));
     }
 
@@ -662,7 +576,7 @@ mod tests {
         for name in ["c.png", "b.png", "a.png"] {
             fl.push(make_archive_file_info("order.zip", name, name));
         }
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
 
         fl.sort(SortOrder::Name);
         assert_eq!(names(&fl), ["a.png", "b.png", "c.png"]);
@@ -673,9 +587,9 @@ mod tests {
     #[test]
     fn empty_list_navigation() {
         let mut fl = FileList::new(test_registry());
-        assert!(!fl.navigate_relative(1));
-        assert!(!fl.navigate_first());
-        assert!(!fl.navigate_last());
+        assert!(!fl.navigate(Navigation::Relative(1)));
+        assert!(!fl.navigate(Navigation::To(0)));
+        assert!(!fl.navigate(Navigation::Last));
         assert!(fl.current().is_none());
     }
 
@@ -686,7 +600,7 @@ mod tests {
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
 
         fl.mark_at(1);
         assert!(fl.files[1].marked);
@@ -720,7 +634,7 @@ mod tests {
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(1);
+        fl.navigate(Navigation::To(1));
 
         fl.invert_marks_to_here();
         assert!(fl.files[0].marked);
@@ -735,7 +649,7 @@ mod tests {
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(2);
+        fl.navigate(Navigation::To(2));
 
         assert_eq!(fl.remove_at(0).unwrap().file_name, "a.png");
         assert_eq!(names(&fl), ["b.png", "c.png"]);
@@ -752,7 +666,7 @@ mod tests {
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(1);
+        fl.navigate(Navigation::To(1));
         fl.mark_at(0);
         fl.mark_at(2);
 
@@ -769,20 +683,20 @@ mod tests {
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
         fl.mark_at(1);
         fl.mark_at(3);
 
-        assert!(fl.navigate_next_mark());
+        assert!(fl.navigate(Navigation::NextMark));
         assert_eq!(fl.current_index(), Some(1));
 
-        assert!(fl.navigate_next_mark());
+        assert!(fl.navigate(Navigation::NextMark));
         assert_eq!(fl.current_index(), Some(3));
 
-        assert!(fl.navigate_next_mark());
+        assert!(fl.navigate(Navigation::NextMark));
         assert_eq!(fl.current_index(), Some(1));
 
-        assert!(fl.navigate_prev_mark());
+        assert!(fl.navigate(Navigation::PrevMark));
         assert_eq!(fl.current_index(), Some(3));
     }
 
@@ -792,10 +706,15 @@ mod tests {
         for name in ["c.png", "b.png", "a.png"] {
             fl.push(make_archive_file_info("order.zip", name, name));
         }
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
 
-        for (direction, expected) in [(1, "a.png"), (1, "b.png"), (1, "c.png"), (-1, "b.png")] {
-            assert!(fl.sorted_navigate(direction, SortOrder::Natural));
+        for (direction, expected) in [
+            (Navigation::SortedForward, "a.png"),
+            (Navigation::SortedForward, "b.png"),
+            (Navigation::SortedForward, "c.png"),
+            (Navigation::SortedBack, "b.png"),
+        ] {
+            assert!(fl.navigate(direction));
             assert_eq!(fl.current().unwrap().file_name, expected);
             assert_eq!(names(&fl), ["c.png", "b.png", "a.png"]);
         }
@@ -808,11 +727,11 @@ mod tests {
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
 
-        assert!(!fl.navigate_next_mark());
+        assert!(!fl.navigate(Navigation::NextMark));
         assert_eq!(fl.current().unwrap().file_name, "a.png");
-        assert!(!fl.navigate_prev_mark());
+        assert!(!fl.navigate(Navigation::PrevMark));
         assert_eq!(fl.current().unwrap().file_name, "a.png");
         assert!(fl.marked_indices().is_empty());
     }
@@ -926,7 +845,7 @@ mod tests {
         fl.push(make_archive_file_info("archive_b.zip", "b1.png", "b1.png"));
         fl.push(make_archive_file_info("archive_b.zip", "b2.png", "b2.png"));
 
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
         fl.shuffle_groups();
 
         assert_eq!(fl.len(), 5);
@@ -966,8 +885,8 @@ mod tests {
     #[test]
     fn sorted_navigate_empty_list() {
         let mut fl = FileList::new(test_registry());
-        assert!(!fl.sorted_navigate(1, SortOrder::Natural));
-        assert!(!fl.sorted_navigate(-1, SortOrder::Name));
+        assert!(!fl.navigate(Navigation::SortedForward));
+        assert!(!fl.navigate(Navigation::SortedBack));
     }
 
     #[test]
@@ -977,11 +896,11 @@ mod tests {
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
 
-        assert!(!fl.sorted_navigate(1, SortOrder::Natural));
+        assert!(!fl.navigate(Navigation::SortedForward));
         assert_eq!(fl.current().unwrap().file_name, "only.png");
-        assert!(!fl.sorted_navigate(-1, SortOrder::Natural));
+        assert!(!fl.navigate(Navigation::SortedBack));
         assert_eq!(fl.current().unwrap().file_name, "only.png");
     }
 
@@ -996,23 +915,23 @@ mod tests {
         fl.push(make_archive_file_info("archive_c.zip", "c1.png", "c1.png"));
         fl.push(make_archive_file_info("archive_c.zip", "c2.png", "c2.png"));
 
-        fl.navigate_to(1);
-        assert!(fl.navigate_next_folder());
+        fl.navigate(Navigation::To(1));
+        assert!(fl.navigate(Navigation::NextFolder));
         assert_eq!(fl.current_index(), Some(2));
 
-        assert!(fl.navigate_next_folder());
+        assert!(fl.navigate(Navigation::NextFolder));
         assert_eq!(fl.current_index(), Some(3));
 
-        assert!(fl.navigate_next_folder());
+        assert!(fl.navigate(Navigation::NextFolder));
         assert_eq!(fl.current_index(), Some(0));
 
-        assert!(fl.navigate_prev_folder());
+        assert!(fl.navigate(Navigation::PrevFolder));
         assert_eq!(fl.current_index(), Some(3));
 
-        assert!(fl.navigate_prev_folder());
+        assert!(fl.navigate(Navigation::PrevFolder));
         assert_eq!(fl.current_index(), Some(2));
 
-        assert!(fl.navigate_prev_folder());
+        assert!(fl.navigate(Navigation::PrevFolder));
         assert_eq!(fl.current_index(), Some(0));
     }
 
@@ -1023,19 +942,19 @@ mod tests {
 
         fl.push(make_archive_file_info("only.zip", "x1.png", "x1.png"));
         fl.push(make_archive_file_info("only.zip", "x2.png", "x2.png"));
-        fl.navigate_to(1);
+        fl.navigate(Navigation::To(1));
 
-        assert!(!fl.navigate_next_folder());
+        assert!(!fl.navigate(Navigation::NextFolder));
         assert_eq!(fl.current().unwrap().file_name, "x2.png");
-        assert!(!fl.navigate_prev_folder());
+        assert!(!fl.navigate(Navigation::PrevFolder));
         assert_eq!(fl.current().unwrap().file_name, "x2.png");
     }
 
     #[test]
     fn navigate_folder_empty_list() {
         let mut fl = FileList::new(test_registry());
-        assert!(!fl.navigate_next_folder());
-        assert!(!fl.navigate_prev_folder());
+        assert!(!fl.navigate(Navigation::NextFolder));
+        assert!(!fl.navigate(Navigation::PrevFolder));
     }
 
     #[test]
@@ -1050,8 +969,8 @@ mod tests {
         fl.push(make_archive_file_info("archive_b.zip", "b2.png", "b2.png"));
         fl.push(make_archive_file_info("archive_b.zip", "b3.png", "b3.png"));
 
-        fl.navigate_to(4);
-        assert!(fl.navigate_prev_folder());
+        fl.navigate(Navigation::To(4));
+        assert!(fl.navigate(Navigation::PrevFolder));
         assert_eq!(fl.current_index(), Some(0));
     }
 
@@ -1063,11 +982,11 @@ mod tests {
         fl.push(make_archive_file_info("a.zip", "a.png", "a.png"));
         fl.push(make_archive_file_info("a.zip", "b.png", "b.png"));
         fl.push(make_archive_file_info("a.zip", "c.png", "c.png"));
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
 
         fl.mark_failed(1);
 
-        assert!(fl.navigate_relative(1));
+        assert!(fl.navigate(Navigation::Relative(1)));
         assert_eq!(fl.current_index(), Some(2));
     }
 
@@ -1078,12 +997,12 @@ mod tests {
 
         fl.push(make_archive_file_info("a.zip", "a.png", "a.png"));
         fl.push(make_archive_file_info("a.zip", "b.png", "b.png"));
-        fl.navigate_to(0);
+        fl.navigate(Navigation::To(0));
 
         fl.mark_failed(0);
         fl.mark_failed(1);
 
-        assert!(!fl.navigate_relative(1));
+        assert!(!fl.navigate(Navigation::Relative(1)));
         assert_eq!(fl.current().unwrap().file_name, "a.png");
     }
 
@@ -1094,7 +1013,7 @@ mod tests {
         fl.push(make_archive_file_info("a.zip", "a1.png", "a1.png"));
         fl.push(make_pending_container_info("pending.zip"));
         fl.push(make_archive_file_info("c.zip", "c1.png", "c1.png"));
-        fl.navigate_to(1);
+        fl.navigate(Navigation::To(1));
 
         let entries = vec![
             make_archive_file_info("pending.zip", "p1.png", "p1.png"),
@@ -1120,7 +1039,7 @@ mod tests {
         fl.push(make_archive_file_info("a.zip", "a1.png", "a1.png"));
         fl.push(make_pending_container_info("pending.zip"));
         fl.push(make_archive_file_info("c.zip", "c1.png", "c1.png"));
-        fl.navigate_to(1);
+        fl.navigate(Navigation::To(1));
 
         let entries = vec![
             make_archive_file_info("pending.zip", "p1.png", "p1.png"),
@@ -1146,7 +1065,7 @@ mod tests {
         fl.push(make_pending_container_info("pending.zip"));
         fl.push(make_archive_file_info("c.zip", "c1.png", "c1.png"));
         fl.push(make_archive_file_info("c.zip", "c2.png", "c2.png"));
-        fl.navigate_to(2);
+        fl.navigate(Navigation::To(2));
 
         let entries = vec![
             make_archive_file_info("pending.zip", "p1.png", "p1.png"),

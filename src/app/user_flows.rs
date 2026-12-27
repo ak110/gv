@@ -404,5 +404,27 @@ fn copied_image_and_selection_can_be_pasted() {
         app.borrow().document.current_image().unwrap(),
         &crate::filter::transform::crop(&image, &selected),
     );
+
+    app.open_image_file(&dir.join("source.png"));
+    act(&app, Action::InvertColors);
+    app.with_app(AppWindow::on_paint);
+    app.drag_select((1, 1), (4, 3));
+    let selected = app.borrow().selection.current_rect().unwrap();
+    let expected =
+        crate::filter::transform::crop(app.borrow().document.current_image().unwrap(), &selected);
+    for limit in [usize::MAX, 0] {
+        app.with_app(|state| state.document.set_edit_memory_limit(limit));
+        crate::ui::dialog::with_test_driver(
+            |_| panic!("unexpected discard prompt"),
+            || act(&app, Action::NavigateFirst),
+        );
+        assert!(app.borrow().document.has_unsaved_edit());
+        assert_eq!(app.borrow().selection.current_rect(), Some(selected));
+        act(&app, Action::CopyImage);
+        let copied = crate::clipboard::paste_image_from_clipboard(app.hwnd())
+            .unwrap()
+            .unwrap();
+        assert_same_image(&copied, &expected);
+    }
     app.destroy();
 }
