@@ -37,6 +37,33 @@ fn gv_exe() -> PathBuf {
 }
 
 #[test]
+fn real_process_times_out_before_touching_files_while_parent_is_alive() {
+    test_desktop_isolation::assert_isolated_desktop();
+    let root = TestDir::new("live_parent");
+    let target = root.path().join("ぐらびゅ.exe");
+    let old = target.with_extension("exe.old");
+    std::fs::write(&target, b"CURRENT").unwrap();
+    std::fs::write(&old, b"PREVIOUS").unwrap();
+    let pid = std::process::id().to_string();
+    let output = Command::new(gv_exe())
+        .args(["--apply-update", "--no-ui", "--pid", &pid, "--target"])
+        .arg(&target)
+        .arg("--work-dir")
+        .arg(root.path())
+        .current_dir(root.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains(&format!("PID {pid}）の終了待機が時間切れになりました")),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(target).unwrap(), b"CURRENT");
+    assert_eq!(std::fs::read(old).unwrap(), b"PREVIOUS");
+}
+
+#[test]
 fn real_process_apply_update_special_chars_and_parent_wait() {
     test_desktop_isolation::assert_isolated_desktop();
     let root = TestDir::new("special");
@@ -60,10 +87,10 @@ fn real_process_apply_update_special_chars_and_parent_wait() {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Start-Sleep -Milliseconds 600",
+            "[Console]::ReadLine()",
         ])
         .creation_flags(CREATE_NO_WINDOW)
-        .stdin(std::process::Stdio::null())
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -92,14 +119,9 @@ fn real_process_apply_update_special_chars_and_parent_wait() {
         .spawn()
         .unwrap();
 
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    assert_eq!(
-        std::fs::read(&target).unwrap(),
-        b"OLD_PLACEHOLDER",
-        "親プロセスの終了前に配置先が書き換わった"
-    );
-
-    let _ = parent.wait();
+    assert!(parent.try_wait().unwrap().is_none());
+    let before_exit = std::fs::read(&target).unwrap() == b"OLD_PLACEHOLDER";
+    assert!(parent.wait().unwrap().success());
     let status = updater.wait().unwrap();
 
     assert!(
@@ -121,6 +143,7 @@ fn real_process_apply_update_special_chars_and_parent_wait() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
+    assert!(before_exit, "親プロセスの終了前に配置先が書き換わった");
 
     assert_eq!(
         std::fs::read(&target).unwrap(),

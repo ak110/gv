@@ -578,6 +578,28 @@ where
             launch,
         })
     }
+
+    fn prepare_extra_recovery(&mut self) -> Result<()> {
+        use std::io::Write as _;
+        let pending = self.target_exe.with_extension("exe.gv_update_pending");
+        if read_pending(&pending)?.is_some() {
+            std::fs::remove_file(&pending)?;
+        }
+        if !self.extras.is_empty() {
+            crate::shell::file_operations::save_new(std::iter::once(pending), |file| {
+                writeln!(file, "gv extras 1")?;
+                for (_, dest, _) in &self.extras {
+                    if let Some(name) = dest.file_name().and_then(|name| name.to_str()) {
+                        writeln!(file, "{name}")?;
+                    }
+                }
+                writeln!(file, "gv end")?;
+                Ok(())
+            })?;
+            self.pending_created = true;
+        }
+        Ok(())
+    }
 }
 
 impl<L> UpdateOps for FsUpdateOps<L>
@@ -631,19 +653,7 @@ where
     }
 
     fn install_target(&mut self) -> Result<()> {
-        if !self.extras.is_empty() {
-            use std::io::Write as _;
-            let mut pending =
-                std::fs::File::create_new(self.target_exe.with_extension("exe.gv_update_pending"))?;
-            self.pending_created = true;
-            writeln!(pending, "gv extras 1")?;
-            for (_, dest, _) in &self.extras {
-                if let Some(name) = dest.file_name().and_then(|name| name.to_str()) {
-                    writeln!(pending, "{name}")?;
-                }
-            }
-            pending.sync_all()?;
-        }
+        self.prepare_extra_recovery()?;
         std::fs::copy(&self.staged_exe, &self.target_exe)
             .map(|_| ())
             .context("新しい実行ファイルのコピー失敗")
@@ -890,6 +900,16 @@ fn cleanup_old_exe_at(exe: &Path) {
     let _ = std::fs::remove_file(&old);
 }
 
+fn read_pending(path: &Path) -> Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(String::from_utf8(bytes)
+            .ok()
+            .filter(|text| text.starts_with("gv extras 1\n") && text.ends_with("\ngv end\n"))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn recover_extras(exe: &Path) -> Result<()> {
     let extras: [(&str, &[u8]); 4] = [
         (
@@ -904,12 +924,7 @@ fn recover_extras(exe: &Path) -> Result<()> {
         ("LICENSE", include_bytes!("../LICENSE")),
     ];
     let pending = exe.with_extension("exe.gv_update_pending");
-    let names = match std::fs::read_to_string(&pending) {
-        Ok(names) if names.starts_with("gv extras 1\n") => Some(names),
-        Ok(_) => None,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let names = read_pending(&pending)?;
     for (name, contents) in extras {
         let dest = exe.with_file_name(name);
         let backup = exe.with_file_name(format!("{name}.gv_update_bak"));
@@ -1014,6 +1029,59 @@ mod tests {
                 OsString::from("extra & (1) %.txt"),
             ]
         );
+    }
+
+    #[test]
+    fn retry_update_after_restoring_old_exe_keeps_unrelated_files() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        for locked in [false, true] {
+            let dir = crate::test_helpers::TempDir::new("retry_update");
+            let work = dir.join("work");
+            std::fs::create_dir(&work).unwrap();
+            let target = dir.join("gv.exe");
+            let pending = target.with_extension("exe.gv_update_pending");
+            let args = ApplyUpdateArgs {
+                pid: u32::MAX,
+                staged_exe: work.join("update.exe"),
+                target_exe: target.clone(),
+                work_dir: work.clone(),
+                extra_names: vec!["README.md".into()],
+                no_ui: true,
+            };
+            std::fs::write(&target, b"old").unwrap();
+            std::fs::write(&args.staged_exe, b"new").unwrap();
+            std::fs::write(work.join("README.md"), b"new readme").unwrap();
+            let make_ops = || FsUpdateOps::new(&args, |_| Ok(())).unwrap();
+            std::fs::write(&pending, b"unrelated").unwrap();
+            assert!(execute_update_with_ops(&mut make_ops()).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+            assert_eq!(std::fs::read(&pending).unwrap(), b"unrelated");
+            std::fs::remove_file(&pending).unwrap();
+
+            let mut ops = make_ops();
+            ops.backup_target().unwrap();
+            ops.prepare_extra_recovery().unwrap();
+            if locked {
+                let lock = std::fs::File::options()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ.0)
+                    .open(&pending)
+                    .unwrap();
+                ops.restore_target().unwrap();
+                drop(lock);
+            } else {
+                drop(ops);
+                std::fs::rename(target.with_extension("exe.old"), &target).unwrap();
+            }
+            assert!(pending.exists());
+            assert_eq!(std::fs::read(&target).unwrap(), b"old");
+            execute_update_with_ops(&mut make_ops()).unwrap();
+            assert_eq!(std::fs::read(&target).unwrap(), b"new");
+            assert_eq!(std::fs::read(dir.join("README.md")).unwrap(), b"new readme");
+            assert!(!pending.exists());
+        }
     }
 
     #[test]
@@ -1413,10 +1481,10 @@ mod tests {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "Start-Sleep -Milliseconds 600",
+                "[Console]::ReadLine()",
             ])
             .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -1425,14 +1493,10 @@ mod tests {
 
         launch_updater_exe(&staged, &target, &work, &[extra_src], parent_pid).unwrap();
 
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(
-            std::fs::read(&target).unwrap(),
-            b"OLD_PLACEHOLDER",
-            "親プロセスの終了前に配置先が書き換わった"
-        );
-
-        let _ = parent.wait();
+        wait_for_process_exit(parent_pid, Duration::ZERO).expect_err("親は入力待ち");
+        assert!(parent.try_wait().unwrap().is_none());
+        let before_exit = std::fs::read(&target).unwrap() == b"OLD_PLACEHOLDER";
+        assert!(parent.wait().unwrap().success());
         let expected_exe = std::fs::read(&staged).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while std::time::Instant::now() < deadline {
@@ -1458,6 +1522,7 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        assert!(before_exit, "親プロセスの終了前に配置先が書き換わった");
 
         assert_eq!(std::fs::read(&target).unwrap(), expected_exe);
         assert_eq!(std::fs::read(&extra_dst).unwrap(), b"NEW_TOML");

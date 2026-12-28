@@ -24,13 +24,19 @@ pub fn save_unique(
     name: &str,
     write_contents: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
+    let paths = crate::archive::filename_candidates(directory, name).filter(|path| !path.exists());
+    save_new(paths, write_contents)
+}
+
+pub fn save_new(
+    mut paths: impl Iterator<Item = PathBuf>,
+    write_contents: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
     use windows::Win32::Storage::FileSystem::MoveFileW;
     use windows::core::{HRESULT, HSTRING};
 
-    let mut paths =
-        crate::archive::filename_candidates(directory, name).filter(|path| !path.exists());
-    let path = paths.next().expect("複製先の最初の候補");
+    let path = paths.next().context("保存先の候補がありません")?;
     let pending = PendingSave::write(&path, write_contents)?;
     let from = HSTRING::from(pending.path.as_path());
     for path in std::iter::once(path).chain(paths) {
@@ -43,11 +49,11 @@ pub fn save_unique(
                     .any(|code| e.code() == HRESULT::from_win32(code.0)) => {}
             Err(e) => {
                 return Err(e)
-                    .with_context(|| format!("複製先を作成できませんでした: {}", path.display()));
+                    .with_context(|| format!("保存先を作成できませんでした: {}", path.display()));
             }
         }
     }
-    anyhow::bail!("複製先の連番が上限に達しました")
+    anyhow::bail!("保存先はすでに存在します")
 }
 
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
