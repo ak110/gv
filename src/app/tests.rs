@@ -297,7 +297,11 @@ fn fullscreen_hides_panel_and_restores_image_origin() {
     app.with_app(|state| state.execute_action(Action::DisplayAutoFit));
     app.with_app(|state| state.execute_action(Action::ToggleFileList));
     let panel_width = app.borrow().file_list_panel.panel_width();
-    assert_eq!(panel_width, 250);
+    let expected_width = || {
+        let max_width = (250.0 * window::dpi_scale(app.hwnd())).round() as i32;
+        max_width.min((window::get_client_size(app.hwnd()).0 / 2) as i32)
+    };
+    assert_eq!(panel_width, expected_width());
     app.with_app(super::AppWindow::on_paint);
     assert!((app.borrow().renderer.last_draw_rect().unwrap().x - panel_width as f32).abs() < 0.01);
 
@@ -351,7 +355,7 @@ fn fullscreen_hides_panel_and_restores_image_origin() {
     app.with_app(|state| state.execute_action(Action::ToggleFileList));
     check_image();
     resize(1024);
-    assert_eq!(app.borrow().file_list_panel.panel_width(), panel_width);
+    assert_eq!(app.borrow().file_list_panel.panel_width(), expected_width());
     resize(240);
     check_image();
     app.with_app(|state| state.execute_action(Action::ToggleFileList));
