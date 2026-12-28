@@ -662,6 +662,14 @@ impl Document {
             .reschedule(center, self.file_list.files(), &self.persistent_filter);
     }
 
+    pub fn file_saved(&mut self, path: &Path) {
+        let canonical = Self::canonicalize(path);
+        self.kept_edits
+            .forget_saved_at(canonical.as_deref().unwrap_or(path));
+        self.invalidate_cache();
+        self.schedule_prefetch();
+    }
+
     fn invalidate_cache(&mut self) {
         self.prefetch_coord.invalidate();
         self.file_list.clear_failed();
@@ -1373,6 +1381,24 @@ impl Document {
             .current()
             .ok_or_else(|| anyhow::anyhow!("ファイルが選択されていない"))?;
         self.read_file_data(current)
+    }
+
+    pub fn copy_marked_source(&self, source: &FileSource, directory: &Path) -> Result<()> {
+        use std::io::Write as _;
+        crate::shell::file_operations::save_unique(directory, &source.default_save_name(), |file| {
+            match source {
+                FileSource::File(path)
+                | FileSource::ArchiveEntry {
+                    on_demand: false,
+                    temp_path: Some(path),
+                    ..
+                } => crate::shell::file_operations::copy_contents(path, file),
+                _ => {
+                    Ok(file
+                        .write_all(&source.read_bytes(&self.archive_manager, &self.zip_buffers)?)?)
+                }
+            }
+        })
     }
 
     pub fn copy_source_to(&self, source: &FileSource, destination: &Path) -> Result<()> {
@@ -2986,6 +3012,15 @@ mod tests {
                 .any(|event| matches!(event, DocumentEvent::ImageReady))
         );
 
+        assert!(doc.file_list.navigate(Navigation::To(0)));
+        write_test_pixel(&dir.join("image_001.png"), [50, 40, 30, 255]);
+        doc.file_saved(&dir.join("image_001.png"));
+        assert!(doc.file_list.navigate(Navigation::To(1)));
+        release_tx.send(()).unwrap();
+        notified_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(started_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
+        doc.process_prefetch_responses();
+        assert!(doc.current_image().is_none(), "上書き前の画像を表示しない");
         release_tx.send(()).unwrap();
         notified_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         doc.process_prefetch_responses();

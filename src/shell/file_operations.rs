@@ -14,14 +14,40 @@ pub fn save_atomic(
     path: &Path,
     write_contents: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
-    let mut pending = PendingSave::create(path)?;
-    let mut file = pending.file.take().expect("新規保存ファイルが存在する");
-    let result = write_contents(&mut file).and_then(|()| file.sync_all().map_err(Into::into));
-    // Windowsでの後始末・置換の前に必ずハンドルを閉じる。
-    drop(file);
-    result?;
+    let pending = PendingSave::write(path, write_contents)?;
     std::fs::rename(&pending.path, path)
         .with_context(|| format!("保存先を置換できませんでした: {}", path.display()))
+}
+
+pub fn save_unique(
+    directory: &Path,
+    name: &str,
+    write_contents: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<()> {
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows::Win32::Storage::FileSystem::MoveFileW;
+    use windows::core::{HRESULT, HSTRING};
+
+    let mut paths =
+        crate::archive::filename_candidates(directory, name).filter(|path| !path.exists());
+    let path = paths.next().expect("複製先の最初の候補");
+    let pending = PendingSave::write(&path, write_contents)?;
+    let from = HSTRING::from(pending.path.as_path());
+    for path in std::iter::once(path).chain(paths) {
+        let to = HSTRING::from(path.as_path());
+        match unsafe { MoveFileW(&from, &to) } {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS]
+                    .iter()
+                    .any(|code| e.code() == HRESULT::from_win32(code.0)) => {}
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("複製先を作成できませんでした: {}", path.display()));
+            }
+        }
+    }
+    anyhow::bail!("複製先の連番が上限に達しました")
 }
 
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
@@ -29,13 +55,15 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 pub fn copy_atomic(source: &Path, destination: &Path) -> Result<()> {
+    save_atomic(destination, |file| copy_contents(source, file))
+}
+
+pub fn copy_contents(source: &Path, file: &mut File) -> Result<()> {
     let mut source_file = File::open(source)
         .with_context(|| format!("コピー元を開けませんでした: {}", source.display()))?;
-    save_atomic(destination, |file| {
-        std::io::copy(&mut source_file, file)?;
-        file.set_permissions(source_file.metadata()?.permissions())?;
-        Ok(())
-    })
+    std::io::copy(&mut source_file, file)?;
+    file.set_permissions(source_file.metadata()?.permissions())?;
+    Ok(())
 }
 
 struct PendingSave {
@@ -44,6 +72,15 @@ struct PendingSave {
 }
 
 impl PendingSave {
+    fn write(path: &Path, write_contents: impl FnOnce(&mut File) -> Result<()>) -> Result<Self> {
+        let mut pending = Self::create(path)?;
+        let mut file = pending.file.take().expect("新規保存ファイルが存在する");
+        write_contents(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        Ok(pending)
+    }
+
     fn create(destination: &Path) -> Result<Self> {
         static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let directory = destination
@@ -305,6 +342,19 @@ pub(crate) mod test_driver {
 mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt as _;
+
+    #[test]
+    fn marked_copy_retries_if_another_window_finishes_first() {
+        let dir = crate::test_helpers::TempDir::new("copy_race");
+        save_unique(&dir, "img.png", |file| {
+            file.write_all(b"second")?;
+            std::fs::write(dir.join("img.png"), b"first")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(dir.join("img.png")).unwrap(), b"first");
+        assert_eq!(std::fs::read(dir.join("img_2.png")).unwrap(), b"second");
+    }
 
     #[test]
     fn atomic_save_preserves_existing_content_on_failure_and_recovers() {

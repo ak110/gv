@@ -43,6 +43,19 @@ impl KeptEdits {
         unsaved.saturating_add(size) <= self.limit
     }
 
+    pub fn forget_saved_at(&mut self, path: &std::path::Path) {
+        self.edits.retain(|edit| {
+            if edit.unsaved {
+                return true;
+            }
+            let Some(original) = edit.source.file_path() else {
+                return true;
+            };
+            original != path
+                && super::Document::canonicalize(original).as_deref().ok() != Some(path)
+        });
+    }
+
     pub fn trim_saved(&mut self) {
         let mut total: usize = self.edits.iter().map(|edit| edit.image.memory_size()).sum();
         let limit = self.limit;

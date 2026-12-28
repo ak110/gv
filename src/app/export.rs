@@ -39,6 +39,7 @@ impl AppWindow {
                 if let Some(whole) =
                     app.take_success("画像の出力", next_action::IMAGE_EXPORT, result.map(Some))
                 {
+                    app.document.file_saved(&save_path);
                     app.file_operation_directory.remember_file(&save_path);
                     if whole {
                         app.document.mark_current_edit_saved();

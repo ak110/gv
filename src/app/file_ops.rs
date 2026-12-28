@@ -90,7 +90,68 @@ impl PastedImageFiles {
     }
 }
 
+fn file_identity(path: &Path) -> std::io::Result<(u32, u32, u32)> {
+    use std::os::windows::{fs::OpenOptionsExt as _, io::AsRawHandle as _};
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+    };
+    let file = std::fs::OpenOptions::new().access_mode(0).open(path)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: fileは呼び出し中も開いており、infoは結果を書き込める構造体である。 (pyfltr: allow-comment)
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &raw mut info) }?;
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+fn run_marked_operation(
+    paths: &[&Path],
+    operation: impl FnOnce() -> Result<bool>,
+) -> (Vec<PathBuf>, Result<Option<()>>) {
+    let existing: Vec<_> = paths
+        .iter()
+        .copied()
+        .filter(|path| path.is_file())
+        .map(|path| (path, file_identity(path).ok()))
+        .collect();
+    let result = operation().map(|done| done.then_some(()));
+    let removed = existing
+        .into_iter()
+        .filter_map(|(path, before)| {
+            let changed = match file_identity(path) {
+                Ok(after) => before.is_some_and(|id| id != after),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            changed.then(|| path.to_path_buf())
+        })
+        .collect();
+    (removed, result)
+}
+
 impl AppWindow {
+    fn remove_completed(&mut self, removed: &[PathBuf]) {
+        if removed.is_empty() {
+            return;
+        }
+        let indices: Vec<_> = self
+            .document
+            .file_list()
+            .files()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, file)| {
+                let path = file.source.file_path()?;
+                removed.iter().any(|item| item == path).then_some(index)
+            })
+            .collect();
+        if !indices.is_empty() {
+            self.change_image(|document| document.remove_indices_from_list(&indices));
+        }
+    }
+
     fn restore_file_operation_focus(&self) {
         let hwnd = self.hwnd;
         self.defer_ui(move || unsafe {
@@ -220,6 +281,7 @@ impl AppWindow {
                         .take_success("ファイルの複製", next_action::FILE_COPY, result)
                         .is_some()
                     {
+                        app.document.file_saved(&dest);
                         app.file_operation_directory.remember_file(&dest);
                     }
                 }
@@ -252,8 +314,7 @@ impl AppWindow {
             } else {
                 (
                     "アーカイブ内画像・PDFページ・未展開コンテナ",
-                    "アーカイブ内画像とPDFページは移動・削除できないため対応不要です。\
-                     未展開コンテナは表示して展開した後にもう一度実行してください",
+                    "移動・削除する通常ファイルだけをマークしてください",
                 )
             };
             let notice = format!("対象外 {skipped} 件を処理しませんでした: {reason}");
@@ -285,22 +346,17 @@ impl AppWindow {
             self.defer_modal(
                 move || {
                     if !confirm_discard(hwnd, prompt.as_ref()) {
-                        return Ok(None);
+                        return (Vec::new(), Ok(None));
                     }
                     let refs: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
-                    crate::shell::file_operations::delete_to_recycle_bin(hwnd, &refs)
-                        .map(|done| done.then_some(()))
+                    run_marked_operation(&refs, || {
+                        crate::shell::file_operations::delete_to_recycle_bin(hwnd, &refs)
+                    })
                 },
-                move |app, result| {
+                move |app, (removed, result)| {
                     app.restore_file_operation_focus();
-                    if app
-                        .take_success("マークファイルの削除", next_action::MARKED_DELETE, result)
-                        .is_some()
-                    {
-                        app.change_image(|document| {
-                            document.remove_indices_from_list(&targets);
-                        });
-                    }
+                    app.remove_completed(&removed);
+                    app.take_success("マークファイルの削除", next_action::MARKED_DELETE, result);
                     app.notify_skipped(skipped, false);
                 },
             );
@@ -356,10 +412,9 @@ impl AppWindow {
                                         source.file_path().expect("操作対象の通常ファイル")
                                     })
                                     .collect();
-                                Some(
+                                Some(run_marked_operation(&paths, || {
                                     crate::shell::file_operations::move_files(hwnd, &paths, &dest)
-                                        .map(|done| done.then_some(())),
-                                )
+                                }))
                             };
                             (dest, move_result)
                         })
@@ -375,11 +430,7 @@ impl AppWindow {
                     if copy {
                         let mut copied = false;
                         for source in &sources {
-                            let path = crate::archive::resolve_filename(
-                                &dest,
-                                &source.default_save_name(),
-                            );
-                            let result = app.document.copy_source_to(source, &path).map(Some);
+                            let result = app.document.copy_marked_source(source, &dest).map(Some);
                             copied |= app
                                 .take_success(
                                     "マークファイルの複製",
@@ -392,16 +443,15 @@ impl AppWindow {
                             app.file_operation_directory.remember_folder(&dest);
                         }
                     } else {
-                        let result = move_result.expect("移動の要求はShell操作の結果を持つ");
+                        let (removed, result) =
+                            move_result.expect("移動の要求はShell操作の結果を持つ");
                         app.restore_file_operation_focus();
+                        app.remove_completed(&removed);
                         if app
                             .take_success("マークファイルの移動", next_action::MARKED_MOVE, result)
                             .is_some()
                         {
                             app.file_operation_directory.remember_folder(&dest);
-                            app.change_image(|document| {
-                                document.remove_indices_from_list(&targets);
-                            });
                         }
                     }
                 }
@@ -736,6 +786,37 @@ mod tests {
     }
 
     #[test]
+    fn skipped_container_can_be_marked_again_after_expansion() {
+        let dir = TempDir::new("marked_pending");
+        let paths = ["a.zip", "b.zip"].map(|name| dir.join(name));
+        let png = crate::test_helpers::create_1x1_white_png();
+        for (path, name) in paths.iter().zip(["first.png", "second.png"]) {
+            crate::test_helpers::create_test_zip(path, &[(name, &png)]);
+        }
+        let app = TestApp::new();
+        app.with_app(|state| {
+            state.document.open_containers(&paths).unwrap();
+            state.document.mark_current();
+            state.document.invert_all_marks();
+            state.action_marked_copy();
+        });
+        assert!(app.title().contains("マークし直して"), "{}", app.title());
+        app.with_app(|state| {
+            state.document.navigate(Navigation::To(1));
+            state.document.wait_background_expansion_for_test();
+            assert_eq!(state.document.file_list().marked_count(), 0);
+            state.document.mark_current();
+        });
+        crate::shell::file_operations::test_driver::with_selected_path(
+            dir.path().to_path_buf(),
+            || app.with_app(AppWindow::action_marked_copy),
+        );
+        assert_eq!(std::fs::read(dir.join("b_second.png")).unwrap(), png);
+        assert!(!dir.join("a_first.png").exists());
+        app.destroy();
+    }
+
+    #[test]
     fn marked_targets_depend_on_each_source_and_keep_excluded_marks() {
         use crate::file_info::FileSource;
         let dir = TempDir::new("marked_mixed");
@@ -974,6 +1055,117 @@ mod shell_action_acceptance {
             );
         }
         (app, paths)
+    }
+
+    #[test]
+    fn replacing_a_prefetched_neighbor_shows_the_saved_pixels() {
+        use crate::test_helpers::{assert_same_image, decode_file};
+        use std::time::{Duration, Instant};
+        for copy in [false, true] {
+            let dir = TempDir::new("replace_cached");
+            let (app, paths) = app_with_move_images(&dir);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !app.borrow().document.is_cached(1) {
+                assert!(Instant::now() < deadline);
+                app.with_app(AppWindow::process_document_events);
+                std::thread::yield_now();
+            }
+            crate::shell::file_operations::test_driver::with_selected_path(
+                paths[1].clone(),
+                || {
+                    if copy {
+                        app.with_app(AppWindow::action_copy_file);
+                    } else {
+                        app.with_app(|state| state.export_image(crate::app::ExportFormat::Png));
+                    }
+                },
+            );
+            app.with_app(|state| state.document.navigate(Navigation::To(1)));
+            let saved = decode_file(&paths[1]);
+            assert_same_image(&saved, &decode_file(&paths[0]));
+            assert_same_image(app.borrow().document.current_image().unwrap(), &saved);
+            app.destroy();
+        }
+    }
+
+    #[test]
+    fn replacing_an_edited_neighbor_keeps_unsaved_and_unrelated_edits() {
+        use crate::shell::file_operations::test_driver::with_selected_path;
+        use crate::test_helpers::{assert_same_image, decode_file};
+        for (copy, unsaved) in [(false, false), (true, false), (false, true), (true, true)] {
+            let dir = TempDir::new("replace_edited");
+            let (app, paths) = app_with_move_images(&dir);
+            let edit = solid_image(2, 2, [55, 66, 77, 255]);
+            let other = solid_image(2, 2, [11, 44, 77, 255]);
+            app.with_app(|state| {
+                state.document.navigate(Navigation::To(2));
+                state.document.apply_edit(other.clone());
+                state.document.mark_current_edit_saved();
+                state.document.navigate(Navigation::To(1));
+                state.document.apply_edit(edit.clone());
+            });
+            if !unsaved {
+                with_selected_path(paths[1].clone(), || {
+                    app.with_app(|state| state.execute_action(Action::ExportPng));
+                });
+                assert!(!app.borrow().document.has_unsaved_edit());
+            }
+            app.with_app(|state| state.document.navigate(Navigation::To(0)));
+            with_selected_path(paths[1].clone(), || {
+                app.with_app(|state| {
+                    state.execute_action(if copy {
+                        Action::CopyFile
+                    } else {
+                        Action::ExportPng
+                    });
+                });
+            });
+            let saved = decode_file(&paths[1]);
+            assert_same_image(&saved, &decode_file(&paths[0]));
+            app.with_app(|state| state.document.navigate(Navigation::To(1)));
+            assert_same_image(
+                app.borrow().document.current_image().unwrap(),
+                if unsaved { &edit } else { &saved },
+            );
+            assert_eq!(app.borrow().document.has_unsaved_edit(), unsaved);
+            app.with_app(|state| state.document.navigate(Navigation::To(2)));
+            assert_same_image(app.borrow().document.current_image().unwrap(), &other);
+            app.destroy();
+        }
+    }
+
+    #[test]
+    fn interrupted_operations_keep_only_unfinished_marks() {
+        for failed in [false, true] {
+            let dir = TempDir::new("partial_operation");
+            let (app, paths) = app_with_move_images(&dir);
+            app.with_app(|state| state.document.invert_all_marks());
+            let refs = paths.each_ref().map(PathBuf::as_path);
+            let (removed, result) = super::run_marked_operation(&refs, || {
+                std::fs::rename(&paths[0], dir.join("moved.png"))?;
+                if !failed {
+                    std::fs::write(&paths[0], b"replacement")?;
+                }
+                if failed {
+                    anyhow::bail!("後続の操作に失敗");
+                }
+                Ok(false)
+            });
+            assert_eq!(result.is_err(), failed);
+            app.with_app(|state| state.remove_completed(&removed));
+            let state = app.borrow();
+            let list = state.document.file_list();
+            assert_eq!(list.marked_indices(), vec![0, 1]);
+            assert_eq!(
+                list.files()
+                    .iter()
+                    .map(|f| f.source.file_path().unwrap())
+                    .collect::<Vec<_>>(),
+                &refs[1..]
+            );
+            drop(state);
+            app.destroy();
+        }
     }
 
     #[test]

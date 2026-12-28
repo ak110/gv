@@ -244,34 +244,26 @@ fn sanitize_file_name(name: &str) -> std::borrow::Cow<'_, str> {
 }
 
 pub fn resolve_filename(target_dir: &Path, original_name: &str) -> std::path::PathBuf {
-    let original_name = &*sanitize_file_name(original_name);
-    let path = target_dir.join(original_name);
-    if !path.exists() {
-        return path;
-    }
+    filename_candidates(target_dir, original_name)
+        .find(|path| !path.exists())
+        .expect("連番の上限は作成可能なファイル数を超える")
+}
 
-    let stem = Path::new(original_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(original_name);
-    let ext = Path::new(original_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-
-    for i in 2..=9999 {
-        let new_name = if ext.is_empty() {
-            format!("{stem}_{i}")
+pub(crate) fn filename_candidates<'a>(
+    target_dir: &'a Path,
+    original_name: &'a str,
+) -> impl Iterator<Item = std::path::PathBuf> + 'a {
+    let name = sanitize_file_name(original_name);
+    std::iter::once(target_dir.join(&*name)).chain((2u64..).map(move |i| {
+        let path = Path::new(&*name);
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(&name);
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.is_empty() {
+            target_dir.join(format!("{stem}_{i}"))
         } else {
-            format!("{stem}_{i}.{ext}")
-        };
-        let new_path = target_dir.join(&new_name);
-        if !new_path.exists() {
-            return new_path;
+            target_dir.join(format!("{stem}_{i}.{ext}"))
         }
-    }
-
-    target_dir.join(format!("{original_name}_overflow"))
+    }))
 }
 
 pub fn extract_filename(entry_path: &str) -> &str {
@@ -476,6 +468,12 @@ mod tests {
 
     #[test]
     fn resolve_filename_multiple_duplicates() {
+        assert_eq!(
+            filename_candidates(Path::new("."), "img.png")
+                .nth(9999)
+                .unwrap(),
+            Path::new("./img_10000.png")
+        );
         let dir = crate::test_helpers::TempDir::new("resolve_multi");
         std::fs::write(dir.join("img.png"), b"first").unwrap();
         std::fs::write(dir.join("img_2.png"), b"second").unwrap();

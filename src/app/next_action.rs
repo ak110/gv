@@ -43,4 +43,4 @@ pub(super) const FOLDER_CREATE: &str =
 pub(super) const BROWSER: &str = "https://github.com/ak110/gv をブラウザで直接開いてください";
 pub(super) const PREFETCH_START: &str = "画像の表示は続けられますが、切り替えが遅くなります。改善しない場合はぐらびゅを再起動してください";
 pub(super) const SKIPPED_COPY: &str =
-    "未展開コンテナは表示して展開した後にもう一度実行してください";
+    "コンテナを表示して展開し、複製する画像をマークし直して「マークを複製」を実行してください";
