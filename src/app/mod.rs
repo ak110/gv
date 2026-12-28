@@ -74,6 +74,8 @@ enum TitleNotice {
 #[derive(Default)]
 struct TitleState {
     notice: TitleNotice,
+    open_errors: Vec<crate::document::ErrorNotice>,
+    other_error: Option<String>,
     recovery_attempts: u32,
 }
 
@@ -88,6 +90,8 @@ impl TitleState {
     }
 
     fn user_error(&mut self, message: String) {
+        self.open_errors.clear();
+        self.other_error = None;
         self.notice = TitleNotice::UserError(message);
     }
 
@@ -103,6 +107,8 @@ impl TitleState {
     }
 
     fn begin_user_operation(&mut self) -> bool {
+        self.open_errors.clear();
+        self.other_error = None;
         std::mem::take(&mut self.notice) != TitleNotice::None
     }
 
@@ -444,12 +450,43 @@ impl AppWindow {
         self.update_title();
     }
 
-    fn show_error_notice(&mut self, notice: &crate::document::ErrorNotice) {
-        self.show_error_title(
-            &notice.summary,
-            notice.next_action,
-            notice.detail.as_deref(),
+    fn record_open_errors(&mut self) {
+        let state = &mut self.title_state;
+        let mut summaries = Vec::new();
+        let mut actions = Vec::new();
+        let mut details = Vec::new();
+        for error in &state.open_errors {
+            summaries.push(format!(
+                "{}{}件（{}）",
+                error.summary,
+                error.targets.len(),
+                error.targets.join("、")
+            ));
+            actions.push(error.next_action);
+            if let Some(detail) = &error.detail {
+                details.push(detail.as_str());
+            }
+        }
+        let summary = if let [only] = state.open_errors.as_slice()
+            && only.targets.len() == 1
+        {
+            format!(
+                "{}: 1件の{}を開けませんでした",
+                only.targets[0], only.summary
+            )
+        } else {
+            format!("{}を開けませんでした", summaries.join("、"))
+        };
+        let mut message = crate::util::format_error_text(
+            &summary,
+            &actions.join("。"),
+            Some(&details.join(" / ")),
         );
+        if let Some(other) = &state.other_error {
+            message.push_str(" / ");
+            message.push_str(other);
+        }
+        state.notice = TitleNotice::UserError(message);
     }
 
     fn show_render_error(&mut self, summary: &str, detail: Option<&str>) {

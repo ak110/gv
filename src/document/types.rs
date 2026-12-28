@@ -34,6 +34,7 @@ pub enum DocumentEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorNotice {
     pub summary: String,
+    pub targets: Vec<String>,
     pub next_action: &'static str,
     pub detail: Option<String>,
 }
@@ -42,9 +43,24 @@ impl ErrorNotice {
     pub fn new(summary: impl Into<String>, next_action: &'static str) -> Self {
         Self {
             summary: summary.into(),
+            targets: Vec::new(),
             next_action,
             detail: None,
         }
+    }
+
+    pub fn with_targets(mut self, failures: Vec<(PathBuf, String)>) -> Self {
+        let mut details = Vec::new();
+        for (path, detail) in failures {
+            self.targets.push(
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            details.push(detail);
+        }
+        self.with_detail(details.join(" / "))
     }
 
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
@@ -62,6 +78,10 @@ impl Drop for ExtractedDirectory {
 }
 
 pub(super) enum ContainerResult {
+    StartFailed {
+        path: PathBuf,
+        error: String,
+    },
     Pdf {
         path: PathBuf,
         page_count: u32,

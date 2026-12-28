@@ -747,3 +747,58 @@ fn partial_container_failure_shows_next_action() {
 
     app.destroy();
 }
+
+#[test]
+fn mixed_open_keeps_each_failure_in_the_title() {
+    for start_failed in [true, false] {
+        let dir = TempDir::new("mixed_failures");
+        let paths = ["a.zip", "b.zip", "c.zip", "broken.gvbm"].map(|name| dir.join(name));
+        crate::test_helpers::create_test_zip(
+            &paths[0],
+            &[("a.png", &crate::test_helpers::create_1x1_white_png())],
+        );
+        for path in &paths[1..] {
+            fs::write(path, [0xff]).unwrap();
+        }
+        let app = TestApp::new();
+        app.with_app(|state| {
+            if start_failed {
+                crate::document::FAILED_WORKER.set("bg-expansion");
+            }
+            state.document.open_multiple(&paths).unwrap();
+            state.process_document_events();
+            state.document.wait_background_expansion_for_test();
+            state.process_document_events();
+        });
+        let title = app.title();
+        let (header, _) = title.split_once("詳細: ").unwrap();
+        assert!(header.contains("ブックマーク1件（broken.gvbm）"), "{title}");
+        assert!(
+            header.contains("コンテナ") && header.contains("2件（b.zip、c.zip）"),
+            "{title}"
+        );
+        let action = if start_failed {
+            "再起動"
+        } else {
+            "パスワード"
+        };
+        assert_eq!(title.matches(action).count(), 1, "{title}");
+        assert!(header.contains(action), "{title}");
+        for text in ["broken.gvbm", "UTF-8", "b.zip", "c.zip"] {
+            assert!(title.contains(text), "{title}");
+        }
+        if start_failed {
+            assert!(
+                title.contains("再起動") && !title.contains("パスワード"),
+                "{title}"
+            );
+        } else {
+            assert!(title.contains("ZIPバッファ"), "{title}");
+        }
+        assert_eq!(
+            app.borrow().document.current_image().unwrap().data,
+            [255; 4]
+        );
+        app.destroy();
+    }
+}

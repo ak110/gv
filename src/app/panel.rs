@@ -18,6 +18,7 @@ impl AppWindow {
 
         self.document.process_expand_results();
 
+        let mut error_changed = false;
         let mut file_list_changed = false;
         let mut nav_changed_index: Option<usize> = None;
         let mut image_changed = false;
@@ -43,25 +44,57 @@ impl AppWindow {
                     unsaved_edits_changed = true;
                 }
                 crate::document::DocumentEvent::Error(notice) => {
-                    self.show_error_notice(&notice);
+                    let state = &mut self.title_state;
+                    if state.open_errors.is_empty() {
+                        state.other_error = state.message().map(str::to_owned);
+                    }
+                    if let Some(group) = state
+                        .open_errors
+                        .iter_mut()
+                        .find(|group| group.summary == notice.summary)
+                    {
+                        group.targets.extend(notice.targets);
+                        if let Some(detail) = notice.detail {
+                            let text = group.detail.get_or_insert_with(String::new);
+                            text.push_str(" / ");
+                            text.push_str(&detail);
+                        }
+                    } else {
+                        state.open_errors.push(notice);
+                    }
+                    error_changed = true;
                 }
                 crate::document::DocumentEvent::ImageError(notice) => {
-                    self.title_state.notice =
-                        super::TitleNotice::ImageError(crate::util::format_error_text(
-                            &notice.summary,
-                            notice.next_action,
-                            notice.detail.as_deref(),
-                        ));
+                    let message = crate::util::format_error_text(
+                        &notice.summary,
+                        notice.next_action,
+                        notice.detail.as_deref(),
+                    );
+                    if !self.title_state.open_errors.is_empty() {
+                        self.title_state.other_error = Some(message);
+                    } else if let super::TitleNotice::UserError(previous) =
+                        &mut self.title_state.notice
+                    {
+                        previous.push_str(" / ");
+                        previous.push_str(&message);
+                    } else {
+                        self.title_state.notice = super::TitleNotice::ImageError(message);
+                    }
+                    error_changed = true;
                 }
             }
         }
 
+        if error_changed && !self.title_state.open_errors.is_empty() {
+            self.record_open_errors();
+        }
         if file_list_changed || unsaved_edits_changed {
             let count = self.document.file_list().len();
             let panel = self.file_list_panel.clone();
             self.defer_ui(move || panel.update(count));
         }
-        if file_list_changed
+        if error_changed
+            || file_list_changed
             || image_changed
             || unsaved_edits_changed
             || nav_changed_index.is_some()

@@ -42,7 +42,8 @@ struct PreparedOpen {
     zip_buffers: HashMap<PathBuf, ZipBuffer>,
     archive_temp_dirs: Vec<types::ExtractedDirectory>,
     container_states: HashMap<PathBuf, ContainerState>,
-    errors: Vec<String>,
+    errors: Vec<(PathBuf, String)>,
+    bookmark_errors: Vec<(PathBuf, String)>,
     sort_files: bool,
 }
 
@@ -54,6 +55,7 @@ impl PreparedOpen {
             archive_temp_dirs: Vec::new(),
             container_states: HashMap::new(),
             errors: Vec::new(),
+            bookmark_errors: Vec::new(),
             sort_files,
         }
     }
@@ -65,8 +67,10 @@ impl PreparedOpen {
     fn integrate_container(&mut self, result: ContainerResult) -> bool {
         let file_entries = Document::build_container_entries(&result);
         match result {
-            ContainerResult::Error { path, error } => {
-                self.errors.push(format!("{}: {error}", path.display()));
+            ContainerResult::Error { path, error }
+            | ContainerResult::StartFailed { path, error } => {
+                let detail = format!("{}: {error}", path.display());
+                self.errors.push((path, detail));
                 return false;
             }
             ContainerResult::Pdf { path, page_count } => {
@@ -351,13 +355,35 @@ impl ExpansionJob {
             ui_notify: ui_notify.clone(),
         });
 
-        spawn_bg_worker(
+        if let Err(error) = spawn_bg_worker(
             Arc::clone(&queue),
             tx.clone(),
             Arc::clone(&expand_fn),
             ui_notify.clone(),
             generation,
-        );
+        ) {
+            let mut state = queue.state.lock().expect("expansion queue lock poisoned");
+            state.bg_running = false;
+            state.priority_running = false;
+            state.priority_target = None;
+            while let Some(path) = state.bg_queue.pop_front() {
+                state.completed.insert(path.clone());
+                let _ = tx.send(ContainerExpandEvent::Expanded {
+                    container_path: path.clone(),
+                    result: ContainerResult::StartFailed {
+                        path,
+                        error: error.to_string(),
+                    },
+                    generation,
+                });
+            }
+            send_all_done_if_finished(&mut state, &tx, generation);
+            drop(state);
+            if let Some(notify) = ui_notify {
+                notify();
+            }
+            return;
+        }
         if spawn_priority {
             spawn_priority_worker(queue, tx, expand_fn, ui_notify, generation);
         }
@@ -454,63 +480,77 @@ fn finish_expanded(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAILED_WORKER: std::cell::Cell<&'static str> = const {std::cell::Cell::new("")};
+}
+
+fn spawn_expansion(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAILED_WORKER.get() == name {
+        FAILED_WORKER.set("");
+        return Err(std::io::Error::other("thread creation failed"));
+    }
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(work)
+        .map(|_| ())
+}
+
 fn spawn_bg_worker(
     queue: Arc<SharedExpansionQueue>,
     tx: Sender<ContainerExpandEvent>,
     expand_fn: ExpandFn,
     ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
     generation: u64,
-) {
-    let _ = std::thread::Builder::new()
-        .name("bg-expansion".to_string())
-        .spawn(move || {
-            if let Err(e) = set_current_thread_background_io_priority() {
-                eprintln!("背景展開スレッドの I/O 優先度設定に失敗: {e}");
-            }
-            loop {
-                let (next, sent_done) = {
-                    let mut state = queue.state.lock().expect("expansion queue lock poisoned");
-                    loop {
-                        if state.closed {
-                            state.bg_running = false;
-                            queue.cvar.notify_all();
-                            return;
-                        }
-                        let mut chosen = None;
-                        while let Some(path) = state.bg_queue.pop_front() {
-                            if !state.in_flight.contains(&path) && !state.completed.contains(&path)
-                            {
-                                state.in_flight.insert(path.clone());
-                                chosen = Some(path);
-                                break;
-                            }
-                        }
-                        if chosen.is_some() {
-                            break (chosen, false);
-                        }
-                        if !state.in_flight.is_empty() || state.priority_target.is_some() {
-                            state = queue
-                                .cvar
-                                .wait(state)
-                                .expect("expansion queue lock poisoned");
-                            continue;
-                        }
+) -> std::io::Result<()> {
+    spawn_expansion("bg-expansion", move || {
+        if let Err(e) = set_current_thread_background_io_priority() {
+            eprintln!("背景展開スレッドの I/O 優先度設定に失敗: {e}");
+        }
+        loop {
+            let (next, sent_done) = {
+                let mut state = queue.state.lock().expect("expansion queue lock poisoned");
+                loop {
+                    if state.closed {
                         state.bg_running = false;
-                        let sent = send_all_done_if_finished(&mut state, &tx, generation);
                         queue.cvar.notify_all();
-                        break (None, sent);
+                        return;
                     }
-                };
-                let Some(path) = next else {
-                    if sent_done && let Some(notify) = &ui_notify {
-                        notify();
+                    let mut chosen = None;
+                    while let Some(path) = state.bg_queue.pop_front() {
+                        if !state.in_flight.contains(&path) && !state.completed.contains(&path) {
+                            state.in_flight.insert(path.clone());
+                            chosen = Some(path);
+                            break;
+                        }
                     }
-                    break;
-                };
-                let result = expand_fn(&path);
-                finish_expanded(&queue, &tx, ui_notify.as_ref(), generation, path, result);
-            }
-        });
+                    if chosen.is_some() {
+                        break (chosen, false);
+                    }
+                    if !state.in_flight.is_empty() || state.priority_target.is_some() {
+                        state = queue
+                            .cvar
+                            .wait(state)
+                            .expect("expansion queue lock poisoned");
+                        continue;
+                    }
+                    state.bg_running = false;
+                    let sent = send_all_done_if_finished(&mut state, &tx, generation);
+                    queue.cvar.notify_all();
+                    break (None, sent);
+                }
+            };
+            let Some(path) = next else {
+                if sent_done && let Some(notify) = &ui_notify {
+                    notify();
+                }
+                break;
+            };
+            let result = expand_fn(&path);
+            finish_expanded(&queue, &tx, ui_notify.as_ref(), generation, path, result);
+        }
+    })
 }
 
 fn spawn_priority_worker(
@@ -520,53 +560,55 @@ fn spawn_priority_worker(
     ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
     generation: u64,
 ) {
-    let _ = std::thread::Builder::new()
-        .name("priority-expansion".to_string())
-        .spawn(move || {
-            loop {
-                let (next, sent_done) = {
-                    let mut state = queue.state.lock().expect("expansion queue lock poisoned");
-                    loop {
-                        if state.closed {
-                            state.priority_running = false;
-                            queue.cvar.notify_all();
-                            return;
-                        }
-                        if let Some(path) = state.priority_target.take() {
-                            if !state.in_flight.contains(&path) && !state.completed.contains(&path)
-                            {
-                                state.bg_queue.retain(|p| p != &path);
-                                state.in_flight.insert(path.clone());
-                                break (Some(path), false);
-                            }
-                            queue.cvar.notify_all();
-                            continue;
-                        }
-                        if !state.bg_running
-                            && state.bg_queue.is_empty()
-                            && state.in_flight.is_empty()
-                        {
-                            state.priority_running = false;
-                            let sent = send_all_done_if_finished(&mut state, &tx, generation);
-                            queue.cvar.notify_all();
-                            break (None, sent);
-                        }
-                        state = queue
-                            .cvar
-                            .wait(state)
-                            .expect("expansion queue lock poisoned");
+    let shared = Arc::clone(&queue);
+    if let Err(error) = spawn_expansion("priority-expansion", move || {
+        loop {
+            let (next, sent_done) = {
+                let mut state = queue.state.lock().expect("expansion queue lock poisoned");
+                loop {
+                    if state.closed {
+                        state.priority_running = false;
+                        queue.cvar.notify_all();
+                        return;
                     }
-                };
-                let Some(path) = next else {
-                    if sent_done && let Some(notify) = &ui_notify {
-                        notify();
+                    if let Some(path) = state.priority_target.take() {
+                        if !state.in_flight.contains(&path) && !state.completed.contains(&path) {
+                            state.bg_queue.retain(|p| p != &path);
+                            state.in_flight.insert(path.clone());
+                            break (Some(path), false);
+                        }
+                        queue.cvar.notify_all();
+                        continue;
                     }
-                    break;
-                };
-                let result = expand_fn(&path);
-                finish_expanded(&queue, &tx, ui_notify.as_ref(), generation, path, result);
-            }
-        });
+                    if !state.bg_running && state.bg_queue.is_empty() && state.in_flight.is_empty()
+                    {
+                        state.priority_running = false;
+                        let sent = send_all_done_if_finished(&mut state, &tx, generation);
+                        queue.cvar.notify_all();
+                        break (None, sent);
+                    }
+                    state = queue
+                        .cvar
+                        .wait(state)
+                        .expect("expansion queue lock poisoned");
+                }
+            };
+            let Some(path) = next else {
+                if sent_done && let Some(notify) = &ui_notify {
+                    notify();
+                }
+                break;
+            };
+            let result = expand_fn(&path);
+            finish_expanded(&queue, &tx, ui_notify.as_ref(), generation, path, result);
+        }
+    }) {
+        let mut state = shared.state.lock().expect("expansion queue lock poisoned");
+        state.priority_running = false;
+        state.priority_target = None;
+        shared.cvar.notify_all();
+        eprintln!("優先展開を開始できないため背景展開を続けます: {error}");
+    }
 }
 
 struct CurrentEdit {
@@ -589,6 +631,7 @@ pub struct Document {
     expansion: ExpansionJob,
     container_states: HashMap<PathBuf, ContainerState>,
     last_navigation_direction: NavigationDirection,
+    pending_bookmark: Option<BookmarkSelection>,
     pending_navigation_intent: Option<(PathBuf, NavigationDirection)>,
     ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -620,6 +663,7 @@ impl Document {
             expansion: ExpansionJob::default(),
             container_states: HashMap::new(),
             last_navigation_direction: NavigationDirection::Forward,
+            pending_bookmark: None,
             pending_navigation_intent: None,
             ui_notify: None,
             #[cfg(test)]
@@ -742,6 +786,7 @@ impl Document {
         self.invalidate_cache();
         self.file_list.clear();
         self.container_states.clear();
+        self.pending_bookmark = None;
         self.pending_navigation_intent = None;
         self.set_current_image(None);
         self.current_edit = None;
@@ -770,6 +815,7 @@ impl Document {
     }
 
     pub fn open_multiple(&mut self, paths: &[PathBuf]) -> Result<()> {
+        let mut prepared = PreparedOpen::new(true);
         let mut canonical_inputs: Vec<PathBuf> = Vec::new();
         for raw in paths {
             if let Ok(meta) = std::fs::symlink_metadata(raw)
@@ -777,7 +823,15 @@ impl Document {
             {
                 continue;
             }
-            let canon = Self::canonicalize(raw)?;
+            let canon = match Self::canonicalize(raw) {
+                Err(e) if crate::bookmark::is_bookmark_file(raw) => {
+                    prepared
+                        .bookmark_errors
+                        .push((raw.clone(), format!("{e:#}")));
+                    continue;
+                }
+                other => other?,
+            };
             if !canonical_inputs.contains(&canon) {
                 canonical_inputs.push(canon);
             }
@@ -795,7 +849,6 @@ impl Document {
 
         sort_paths_natural(&mut filtered_inputs);
 
-        let mut prepared = PreparedOpen::new(true);
         let mut toplevel_containers: Vec<PathBuf> = Vec::new();
         let mut folder_containers: Vec<PathBuf> = Vec::new();
         let mut bookmarks: Vec<PathBuf> = Vec::new();
@@ -828,32 +881,39 @@ impl Document {
         let mut loaded_bookmarks: Vec<crate::bookmark::BookmarkData> = Vec::new();
         for bm_path in &bookmarks {
             let is_archive = |p: &Path| self.archive_manager.is_archive(p);
-            if let Ok(data) = crate::bookmark::load_bookmark_from_path(bm_path, &is_archive) {
-                for source in &data.entries {
-                    match source {
-                        FileSource::File(path) => {
-                            if path.exists()
-                                && let Ok(info) = crate::file_info::FileInfo::from_path(path)
-                            {
-                                prepared.files.push(info);
-                            }
+            let data = match crate::bookmark::load_bookmark_from_path(bm_path, &is_archive) {
+                Ok(data) => data,
+                Err(e) => {
+                    prepared
+                        .bookmark_errors
+                        .push((bm_path.clone(), format!("{e:#}")));
+                    continue;
+                }
+            };
+            for source in &data.entries {
+                match source {
+                    FileSource::File(path) => {
+                        if path.exists()
+                            && let Ok(info) = crate::file_info::FileInfo::from_path(path)
+                        {
+                            prepared.files.push(info);
                         }
-                        FileSource::ArchiveEntry { archive: path, .. }
-                        | FileSource::PdfPage { pdf_path: path, .. }
-                        | FileSource::PendingContainer {
-                            container_path: path,
-                        } => {
-                            if path.exists()
-                                && !toplevel_containers.contains(path)
-                                && !folder_containers.contains(path)
-                            {
-                                toplevel_containers.push(path.clone());
-                            }
+                    }
+                    FileSource::ArchiveEntry { archive: path, .. }
+                    | FileSource::PdfPage { pdf_path: path, .. }
+                    | FileSource::PendingContainer {
+                        container_path: path,
+                    } => {
+                        if path.exists()
+                            && !toplevel_containers.contains(path)
+                            && !folder_containers.contains(path)
+                        {
+                            toplevel_containers.push(path.clone());
                         }
                     }
                 }
-                loaded_bookmarks.push(data);
             }
+            loaded_bookmarks.push(data);
         }
 
         let single_selection = (bookmarks.len() == 1 && loaded_bookmarks.len() == 1)
@@ -882,7 +942,11 @@ impl Document {
                     file_list.navigate(Navigation::To(0));
                 }
             },
-        )
+        )?;
+        if self.pending_navigation_intent.is_some() {
+            self.pending_bookmark = single_selection;
+        }
+        Ok(())
     }
 
     fn commit_open(
@@ -892,11 +956,18 @@ impl Document {
         all_failed_message: &str,
         select_initial: impl FnOnce(&mut FileList),
     ) -> Result<()> {
-        if !prepared.has_openable_image() {
-            if prepared.errors.is_empty() {
+        let openable = prepared.has_openable_image();
+        if !openable {
+            let errors = prepared
+                .errors
+                .iter()
+                .chain(&prepared.bookmark_errors)
+                .map(|(_, detail)| detail.as_str())
+                .collect::<Vec<_>>();
+            if errors.is_empty() {
                 anyhow::bail!("{empty_message}");
             }
-            anyhow::bail!("{all_failed_message}:\n{}", prepared.errors.join("\n"));
+            anyhow::bail!("{all_failed_message}:\n{}", errors.join("\n"));
         }
 
         self.reset_document_state();
@@ -915,13 +986,18 @@ impl Document {
         }
         select_initial(&mut self.file_list);
 
-        if !prepared.errors.is_empty() {
-            let notice = ErrorNotice::new(
-                format!("{}件のコンテナを開けませんでした", prepared.errors.len()),
-                PARTIAL_OPEN_ACTION,
-            )
-            .with_detail(prepared.errors.join(" / "));
-            let _ = self.event_sender.send(DocumentEvent::Error(notice));
+        for (kind, action, errors) in [
+            (
+                "ブックマーク",
+                "ブックマークの所在と内容を確認してください",
+                prepared.bookmark_errors,
+            ),
+            ("コンテナ", PARTIAL_OPEN_ACTION, prepared.errors),
+        ] {
+            if !errors.is_empty() {
+                let notice = ErrorNotice::new(kind, action).with_targets(errors);
+                let _ = self.event_sender.send(DocumentEvent::Error(notice));
+            }
         }
 
         let _ = self.event_sender.send(DocumentEvent::FileListChanged);
@@ -985,7 +1061,7 @@ impl Document {
     fn build_container_entries(result: &ContainerResult) -> Vec<crate::file_info::FileInfo> {
         let mut entries = Vec::new();
         match result {
-            ContainerResult::Error { .. } => {}
+            ContainerResult::Error { .. } | ContainerResult::StartFailed { .. } => {}
             ContainerResult::Pdf { path, page_count } => {
                 let metadata = std::fs::metadata(path).ok();
                 let pdf_file_size = metadata.as_ref().map_or(0, std::fs::Metadata::len);
@@ -1121,6 +1197,15 @@ impl Document {
         if applied {
             self.invalidate_cache();
             if intent_resolved && self.file_list.current_index().is_some() {
+                if let Some(selection) = self.pending_bookmark.take() {
+                    selection.select_in(&mut self.file_list);
+                    if self
+                        .current_source()
+                        .is_some_and(FileSource::is_pending_container)
+                    {
+                        self.pending_bookmark = Some(selection);
+                    }
+                }
                 self.load_current();
             } else {
                 self.schedule_prefetch();
@@ -1165,17 +1250,25 @@ impl Document {
             ContainerResult::Error {
                 ref path,
                 ref error,
+            }
+            | ContainerResult::StartFailed {
+                ref path,
+                ref error,
             } => {
                 let msg = format!("{}: {error}", path.display());
                 self.file_list.remove_at(index);
                 self.container_states
                     .insert(container_path.to_path_buf(), ContainerState::Expanded);
-                let _ = self.event_sender.send(DocumentEvent::Error(
+                let notice = if matches!(result, ContainerResult::StartFailed { .. }) {
                     ErrorNotice::new(
-                        "コンテナを展開できませんでした",
-                        "このコンテナはリストから除き、他の画像の表示を続けています。ファイルの破損やパスワード保護を確認してください",
+                        "展開を開始できなかったコンテナ",
+                        "ぐらびゅを再起動し、該当するコンテナを開き直してください",
                     )
-                    .with_detail(msg.clone()),
+                } else {
+                    ErrorNotice::new("コンテナ", PARTIAL_OPEN_ACTION)
+                };
+                let _ = self.event_sender.send(DocumentEvent::Error(
+                    notice.with_targets(vec![(path.clone(), msg.clone())]),
                 ));
                 anyhow::bail!("コンテナ展開失敗: {msg}");
             }
@@ -1252,6 +1345,7 @@ impl Document {
         }
         let image_changed =
             previous.map(|index| &self.file_list.files()[index].source) != self.current_source();
+        self.pending_bookmark = None;
         self.last_navigation_direction = navigation.direction();
         self.load_current();
         image_changed
@@ -1511,6 +1605,7 @@ impl Document {
     }
 
     pub fn after_list_change(&mut self) {
+        self.pending_bookmark = None;
         self.invalidate_cache();
         self.sync_background_expansion(None);
         let _ = self.event_sender.send(DocumentEvent::FileListChanged);
@@ -1579,7 +1674,11 @@ impl Document {
             |file_list| {
                 selection.select_in(file_list);
             },
-        )
+        )?;
+        if self.pending_navigation_intent.is_some() {
+            self.pending_bookmark = Some(selection);
+        }
+        Ok(())
     }
 
     pub fn current_metadata(&self) -> Result<crate::image::ImageMetadata> {
@@ -2108,13 +2207,51 @@ mod tests {
     }
 
     #[test]
+    fn multiple_open_reports_unreadable_bookmarks_and_keeps_the_image() {
+        let dir = setup_test_dir("broken_bookmarks", 1);
+        let broken = dir.join("broken.gvbm");
+        std::fs::write(&broken, [0xff]).unwrap();
+        let (mut doc, events) = test_document();
+        doc.open_multiple(&[broken, dir.join("missing.gvbm"), dir.join("image_000.png")])
+            .unwrap();
+        assert!(doc.current_image().is_some());
+        assert!(events.try_iter().any(|event|matches!(event,DocumentEvent::Error(notice) if notice.detail.as_deref().is_some_and(|text| text.contains("broken.gvbm") && text.contains("UTF-8") && text.contains("missing.gvbm")))));
+    }
+
+    #[test]
+    fn failed_expansion_start_releases_pending_rows() {
+        let dir = setup_test_dir("expansion_failure", 0);
+        let paths = ["a.zip", "b.zip"].map(|name| dir.join(name));
+        for path in &paths {
+            crate::test_helpers::create_test_zip(path, &[("a.png", &create_1x1_white_png())]);
+        }
+        let (mut doc, events) = test_document();
+        FAILED_WORKER.set("bg-expansion");
+        doc.open_containers(&paths).unwrap();
+        doc.navigate(Navigation::To(1));
+        doc.wait_background_expansion_for_test();
+        assert!(doc.current_image().is_some());
+        assert_eq!(doc.file_list.len(), 1);
+        assert!(events.try_iter().any(|event|matches!(event,DocumentEvent::Error(notice) if notice.detail.as_deref().is_some_and(|text|text.contains("b.zip") && text.contains("thread creation failed")))));
+    }
+
+    #[test]
     fn bookmark_falls_back_to_next_pending_container_when_saved_entry_missing() {
         let dir = setup_test_dir("bookmark_missing_entry_next_pending", 0);
         let white = create_1x1_white_png();
         let arc1 = dir.join("a_first.zip");
         let arc2 = dir.join("b_second.zip");
         crate::test_helpers::create_test_zip(&arc1, &[("other.png", &white)]);
-        crate::test_helpers::create_test_zip(&arc2, &[("target2.png", &white)]);
+        crate::test_helpers::create_test_zip(
+            &arc2,
+            &[
+                ("a.png", &white),
+                (
+                    "target2.png",
+                    &crate::test_helpers::png_bytes([0, 0, 0, 255]),
+                ),
+            ],
+        );
         let bm = dir.join("fallback.gvbm");
         crate::bookmark::save_bookmark(
             &bm,
@@ -2138,22 +2275,49 @@ mod tests {
         )
         .unwrap();
 
-        let (mut doc, _events) = test_document();
-        let (_release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
-        doc.test_expander = Some(Arc::new(move |path: &Path| {
-            let _ = release_rx.recv();
-            ContainerResult::Error {
-                path: path.to_path_buf(),
-                error: "blocked".into(),
+        let pdf = dir.join("two.pdf");
+        std::fs::write(
+            &pdf,
+            crate::test_helpers::pdf_with_page_sizes(&["3 1.5", "1.5 3"]),
+        )
+        .unwrap();
+        let extra = dir.join("extra.png");
+        std::fs::write(&extra, &white).unwrap();
+        for page in [false, true] {
+            if page {
+                let data = crate::bookmark::load_bookmark_from_path(&bm, &|_| true).unwrap();
+                crate::bookmark::save_bookmark(
+                    &bm,
+                    &[
+                        data.entries[0].clone(),
+                        FileSource::PdfPage {
+                            pdf_path: pdf.clone(),
+                            page_index: 1,
+                        },
+                    ],
+                    Some(0),
+                )
+                .unwrap();
             }
-        }));
-        doc.open(&bm).unwrap();
-        assert_eq!(
-            doc.current_source(),
-            Some(&FileSource::PendingContainer {
-                container_path: arc2
-            })
-        );
+            for multiple in [false, true] {
+                let (mut doc, _events) = test_document();
+                if multiple {
+                    doc.open_multiple(&[bm.clone(), extra.clone()]).unwrap();
+                } else {
+                    doc.open(&bm).unwrap();
+                }
+                assert!(
+                    matches!(doc.current_source(),Some(FileSource::PendingContainer{container_path}) if container_path==if page {&pdf} else {&arc2})
+                );
+                doc.wait_background_expansion_for_test();
+                let image = doc.current_image().unwrap();
+                if page {
+                    assert_eq!((image.width, image.height), (3, 6));
+                } else {
+                    assert_eq!(image.data, [0, 0, 0, 255]);
+                }
+            }
+        }
     }
 
     #[test]
@@ -2322,6 +2486,10 @@ mod tests {
         doc.open_containers(&paths).unwrap();
         b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
+        FAILED_WORKER.set("priority-expansion");
+        doc.navigate(Navigation::To(2));
+        assert_eq!(FAILED_WORKER.get(), "");
+        doc.navigate(Navigation::To(0));
         doc.navigate(Navigation::To(2));
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while doc.current_image().is_none() {
