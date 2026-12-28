@@ -541,6 +541,7 @@ struct FsUpdateOps<L> {
     target_exe: PathBuf,
     old_exe: PathBuf,
     old_exe_lock: Option<std::fs::File>,
+    pending_created: bool,
     extras: Vec<(PathBuf, PathBuf, PathBuf)>,
     launch: L,
 }
@@ -572,6 +573,7 @@ where
             target_exe: args.target_exe.clone(),
             old_exe,
             old_exe_lock: None,
+            pending_created: false,
             extras,
             launch,
         })
@@ -629,6 +631,19 @@ where
     }
 
     fn install_target(&mut self) -> Result<()> {
+        if !self.extras.is_empty() {
+            use std::io::Write as _;
+            let mut pending =
+                std::fs::File::create_new(self.target_exe.with_extension("exe.gv_update_pending"))?;
+            self.pending_created = true;
+            writeln!(pending, "gv extras 1")?;
+            for (_, dest, _) in &self.extras {
+                if let Some(name) = dest.file_name().and_then(|name| name.to_str()) {
+                    writeln!(pending, "{name}")?;
+                }
+            }
+            pending.sync_all()?;
+        }
         std::fs::copy(&self.staged_exe, &self.target_exe)
             .map(|_| ())
             .context("新しい実行ファイルのコピー失敗")
@@ -639,6 +654,9 @@ where
     }
 
     fn restore_target(&mut self) -> Result<()> {
+        if self.pending_created {
+            let _ = std::fs::remove_file(self.target_exe.with_extension("exe.gv_update_pending"));
+        }
         self.old_exe_lock = None;
         std::fs::rename(&self.old_exe, &self.target_exe).context("元の実行ファイルの復元失敗")
     }
@@ -678,6 +696,9 @@ where
     }
 
     fn launch_target(&mut self) -> Result<()> {
+        if self.pending_created {
+            let _ = std::fs::remove_file(self.target_exe.with_extension("exe.gv_update_pending"));
+        }
         self.old_exe_lock = None;
         (self.launch)(&self.target_exe)
     }
@@ -853,10 +874,70 @@ pub fn cleanup_old_exe() {
 }
 
 fn cleanup_old_exe_at(exe: &Path) {
+    use std::os::windows::fs::OpenOptionsExt as _;
     let old = exe.with_extension("exe.old");
-    if old.exists() {
-        let _ = std::fs::remove_file(&old);
+    if !exe.is_file() {
+        return;
     }
+    let Ok(lock) = std::fs::File::options().read(true).share_mode(0).open(&old) else {
+        return;
+    };
+    if let Err(error) = recover_extras(exe) {
+        eprintln!("付属ファイルを復旧できませんでした。次回起動時に再試行します: {error:#}");
+        return;
+    }
+    drop(lock);
+    let _ = std::fs::remove_file(&old);
+}
+
+fn recover_extras(exe: &Path) -> Result<()> {
+    let extras: [(&str, &[u8]); 4] = [
+        (
+            "ぐらびゅ.default.toml",
+            include_bytes!("../ぐらびゅ.default.toml"),
+        ),
+        (
+            "ぐらびゅ.keys.default.toml",
+            include_bytes!("../ぐらびゅ.keys.default.toml"),
+        ),
+        ("README.md", include_bytes!("../README.md")),
+        ("LICENSE", include_bytes!("../LICENSE")),
+    ];
+    let pending = exe.with_extension("exe.gv_update_pending");
+    let names = match std::fs::read_to_string(&pending) {
+        Ok(names) if names.starts_with("gv extras 1\n") => Some(names),
+        Ok(_) => None,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    for (name, contents) in extras {
+        let dest = exe.with_file_name(name);
+        let backup = exe.with_file_name(format!("{name}.gv_update_bak"));
+        let backed_up = backup.try_exists()?;
+        let incomplete = match std::fs::metadata(&dest) {
+            Ok(meta) if meta.is_file() && meta.len() < contents.len() as u64 => {
+                contents.starts_with(&std::fs::read(&dest)?)
+            }
+            Ok(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(e.into()),
+        };
+        if backed_up
+            || incomplete
+            || names
+                .as_ref()
+                .is_some_and(|list| list.lines().any(|entry| entry == name))
+        {
+            crate::shell::file_operations::write_atomic(&dest, contents)?;
+            if backed_up {
+                std::fs::remove_file(backup)?;
+            }
+        }
+    }
+    if names.is_some() {
+        std::fs::remove_file(pending)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -933,6 +1014,58 @@ mod tests {
                 OsString::from("extra & (1) %.txt"),
             ]
         );
+    }
+
+    #[test]
+    fn startup_recovers_missing_and_partial_extras_after_interruption() {
+        let dir = crate::test_helpers::TempDir::new("interrupted_update");
+        let target = dir.join("ぐらびゅ.exe");
+        let staged = dir.join("update.exe");
+        let settings = dir.join("ぐらびゅ.toml");
+        let sample = dir.join("ぐらびゅ.default.toml");
+        std::fs::write(&settings, b"user").unwrap();
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&staged, b"new").unwrap();
+        std::fs::write(&sample, b"sample").unwrap();
+        std::fs::write(dir.join("README.md"), b"older release").unwrap();
+        let args = ApplyUpdateArgs {
+            pid: u32::MAX,
+            staged_exe: staged,
+            target_exe: target.clone(),
+            work_dir: dir.path().to_path_buf(),
+            extra_names: vec!["ぐらびゅ.default.toml".into(), "README.md".into()],
+            no_ui: true,
+        };
+        let mut ops = FsUpdateOps::new(&args, |_| Ok(())).unwrap();
+        ops.backup_target().unwrap();
+        ops.install_target().unwrap();
+        ops.backup_extra(0).unwrap();
+        cleanup_old_exe_at(&target);
+        assert!(!sample.exists());
+        drop(ops);
+        let keys = dir.join("ぐらびゅ.keys.default.toml");
+        std::fs::write(
+            &keys,
+            &include_bytes!("../ぐらびゅ.keys.default.toml")[..20],
+        )
+        .unwrap();
+        cleanup_old_exe_at(&target);
+        assert_eq!(
+            std::fs::read(&sample).unwrap(),
+            include_bytes!("../ぐらびゅ.default.toml").as_slice()
+        );
+        assert_eq!(
+            std::fs::read(&keys).unwrap(),
+            include_bytes!("../ぐらびゅ.keys.default.toml").as_slice()
+        );
+        assert_eq!(std::fs::read(&settings).unwrap(), b"user");
+        assert_eq!(
+            std::fs::read(dir.join("README.md")).unwrap(),
+            include_bytes!("../README.md").as_slice()
+        );
+        assert!(!target.with_extension("exe.gv_update_pending").exists());
+        assert!(!dir.join("ぐらびゅ.default.toml.gv_update_bak").exists());
+        assert!(!target.with_extension("exe.old").exists());
     }
 
     #[test]

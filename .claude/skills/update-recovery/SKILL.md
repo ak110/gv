@@ -5,7 +5,7 @@ description: 自己更新の実行ファイルの退避・置換・復元・付�
 verifies:
   - src/updater.rs
   - src/updater/exhaustive.rs
-verified-digest: f1b6ba5b545268436628fce1437b6fa64b9623376d69f6cc84e4045b351392dd
+verified-digest: 896b2dc4aea334ab89a283dab64bba6feb19a18a4c62141bdc06ecc22ff90450
 ---
 
 # 自己更新の復旧可能性
