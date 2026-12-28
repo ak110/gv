@@ -12,7 +12,7 @@ pub(super) fn sort_paths_natural(paths: &mut [std::path::PathBuf]) {
 /// Windows のリパースポイント (シンボリックリンク・ジャンクション等) か判定する。
 /// `FileType::is_symlink()` はジャンクションを確実に識別できないため、
 /// `MetadataExt::file_attributes()` で `FILE_ATTRIBUTE_REPARSE_POINT` ビットを直接検査する。
-pub(super) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0

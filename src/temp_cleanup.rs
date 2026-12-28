@@ -84,11 +84,17 @@ fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool) {
         }
 
         let path = entry.path();
-        if purpose == TempPurpose::Update {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if crate::document::utils::is_reparse_point(&meta) {
+            continue;
+        }
+        if purpose == TempPurpose::Update && meta.is_dir() {
             remove_unused_update_dir(&path);
-        } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        } else if purpose == TempPurpose::Archive && meta.is_dir() {
             let _ = std::fs::remove_dir_all(path);
-        } else {
+        } else if purpose == TempPurpose::Paste && meta.is_file() {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -98,27 +104,37 @@ fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool) {
 /// カレントディレクトリとして使われているフォルダは名前を変えられないため、名前を変えられた時だけ使われていないとみなして削除する。 (pyfltr: allow-comment)
 /// 名前を変えた後はほかのgvから同じフォルダとして見えないため、削除の途中で別のプロセスが使い始めることもない。 (pyfltr: allow-comment)
 fn remove_unused_update_dir(path: &Path) {
-    let mut claimed = path.as_os_str().to_owned();
-    claimed.push(".removing");
-    let claimed = PathBuf::from(claimed);
+    let Some(root) = path.parent() else {
+        return;
+    };
+    let claimed = next_path(root, TempPurpose::Update, ".removing");
     if std::fs::rename(path, &claimed).is_ok() {
         let _ = std::fs::remove_dir_all(&claimed);
     }
 }
 
 fn parse_temp_name(name: &str) -> Option<(TempPurpose, u32)> {
-    for purpose in [
-        TempPurpose::Archive,
-        TempPurpose::Paste,
-        TempPurpose::Update,
-    ] {
-        let prefix = format!("gv_{}_", purpose.name());
-        if let Some(rest) = name.strip_prefix(&prefix) {
-            return Some((purpose, rest.split('_').next()?.parse().ok()?));
-        }
-    }
-    let rest = name.strip_prefix("gv3_archive_")?;
-    Some((TempPurpose::Archive, rest.split('_').next()?.parse().ok()?))
+    let (purpose, rest) = if let Some(rest) = name.strip_prefix("gv_paste_") {
+        (TempPurpose::Paste, rest.strip_suffix(".png")?)
+    } else if let Some(rest) = name.strip_prefix("gv_update_") {
+        (
+            TempPurpose::Update,
+            rest.strip_suffix(".removing").unwrap_or(rest),
+        )
+    } else {
+        (
+            TempPurpose::Archive,
+            name.strip_prefix("gv_archive_")
+                .or_else(|| name.strip_prefix("gv3_archive_"))?,
+        )
+    };
+    let pid = match rest.split_once('_') {
+        Some((pid, sequence)) if sequence.parse::<u64>().ok()?.to_string() == sequence => pid,
+        None if purpose != TempPurpose::Paste => rest,
+        _ => return None,
+    };
+    let number = pid.parse::<u32>().ok()?;
+    (number != 0 && number.to_string() == pid).then_some((purpose, number))
 }
 
 fn is_process_alive(pid: u32) -> bool {
@@ -213,6 +229,8 @@ mod tests {
             (format!("gv_archive_{dead}_1"), true),
             (format!("gv_paste_{dead}_2.png"), false),
             (format!("gv_update_{dead}_3"), true),
+            (format!("gv_update_{dead}_3.removing"), true),
+            (format!("gv_update_{dead}.removing"), true),
             (format!("gv3_archive_{dead}_4"), true),
             (format!("gv_update_{dead}"), true),
         ] {
@@ -226,11 +244,33 @@ mod tests {
             removed.push(path);
         }
         let mut preserved = Vec::new();
+        for (name, directory) in [
+            ("gv_archive_4294967295_notes", true),
+            ("gv3_archive_4294967295_2_more", true),
+            ("gv_archive_4294967295_2", false),
+            ("gv_paste_4294967295_1.png", true),
+            ("gv_paste_4294967295_1.png.bak", false),
+            ("gv_update_4294967295_2", false),
+            ("gv_update_4294967295_+3", true),
+            ("gv_update_4294967295_2.removing", false),
+            ("gv_update_4294967295_3.removing.more", true),
+            ("gv_archive_4294967295_2.removing", true),
+        ] {
+            let path = root.join(name);
+            let file = if directory {
+                std::fs::create_dir(&path).unwrap();
+                path.join("notes.txt")
+            } else {
+                path
+            };
+            std::fs::write(&file, b"owned").unwrap();
+            preserved.push(file);
+        }
         for pid in [own, live] {
             for purpose in ["archive", "paste", "update"] {
                 let path = root.join(format!("gv_{purpose}_{pid}_0"));
                 let file = if purpose == "paste" {
-                    path
+                    path.with_extension("png")
                 } else {
                     std::fs::create_dir(&path).unwrap();
                     path.join("owned.txt")
@@ -250,7 +290,13 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&root)
             .unwrap()
             .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".removing"))
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("gv_update_{own}_"))
+                    && entry.file_name().to_string_lossy().ends_with(".removing")
+            })
             .collect();
         assert!(leftovers.is_empty());
     }
@@ -262,38 +308,40 @@ mod tests {
 
         let root = crate::test_helpers::TempDir::new("temp_cleanup_in_use");
         let own = std::process::id();
-        let work = root.join(format!("gv_update_{}_0", u32::MAX));
-        std::fs::create_dir(&work).unwrap();
-        std::fs::write(work.join("update.bat"), b"in use").unwrap();
-        // 更新用の新しい実行ファイルが作業フォルダをカレントディレクトリとして使う状況と同じく、終了したgvが作った作業フォルダを別プロセスが保持する。 (pyfltr: allow-comment)
-        // 子プロセスを作らない内部コマンドだけで待たせるため、標準入力を開いたままの対話モードで止める。 (pyfltr: allow-comment)
-        let mut batch = std::process::Command::new("cmd.exe")
-            .arg("/q")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .current_dir(&work)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .unwrap();
-        // 子の初期化でカレントディレクトリが開かれてから試すため、応答を1行受け取る。 (pyfltr: allow-comment)
-        {
-            use std::io::{BufRead as _, Write as _};
-            writeln!(batch.stdin.as_mut().unwrap(), "echo ready").unwrap();
-            let mut reader = std::io::BufReader::new(batch.stdout.as_mut().unwrap());
-            let mut line = String::new();
-            while !line.contains("ready") {
-                line.clear();
-                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+        for suffix in ["", ".removing"] {
+            let work = root.join(format!("gv_update_{}_0{suffix}", u32::MAX));
+            std::fs::create_dir(&work).unwrap();
+            std::fs::write(work.join("update.bat"), b"in use").unwrap();
+            // 更新用の新しい実行ファイルが作業フォルダをカレントディレクトリとして使う状況と同じく、終了したgvが作った作業フォルダを別プロセスが保持する。 (pyfltr: allow-comment)
+            // 子プロセスを作らない内部コマンドだけで待たせるため、標準入力を開いたままの対話モードで止める。 (pyfltr: allow-comment)
+            let mut batch = std::process::Command::new("cmd.exe")
+                .arg("/q")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .current_dir(&work)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap();
+            // 子の初期化でカレントディレクトリが開かれてから試すため、応答を1行受け取る。 (pyfltr: allow-comment)
+            {
+                use std::io::{BufRead as _, Write as _};
+                writeln!(batch.stdin.as_mut().unwrap(), "echo ready").unwrap();
+                let mut reader = std::io::BufReader::new(batch.stdout.as_mut().unwrap());
+                let mut line = String::new();
+                while !line.contains("ready") {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                }
             }
-        }
-        cleanup_in(&root, own, |_| false);
-        let kept = std::fs::read(work.join("update.bat"));
-        batch.kill().unwrap();
-        batch.wait().unwrap();
-        assert_eq!(kept.unwrap(), b"in use");
+            cleanup_in(&root, own, |_| false);
+            let kept = std::fs::read(work.join("update.bat"));
+            batch.kill().unwrap();
+            batch.wait().unwrap();
+            assert_eq!(kept.unwrap(), b"in use");
 
-        cleanup_in(&root, own, |_| false);
-        assert!(!work.exists());
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+            cleanup_in(&root, own, |_| false);
+            assert!(!work.exists());
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        }
     }
 }
