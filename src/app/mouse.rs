@@ -74,14 +74,21 @@ impl AppWindow {
         if !self.selection.is_dragging() {
             return;
         }
-        let Some(img) = self.document.current_image() else {
-            return;
-        };
-
+        self.finish_selection_drag();
         unsafe {
             windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture().unwrap_or_default();
         }
-        self.selection.on_mouse_up(img.width, img.height);
+    }
+
+    pub(super) fn finish_selection_drag(&mut self) {
+        if !self.selection.is_dragging() {
+            return;
+        }
+        if let Some(img) = self.document.current_image() {
+            self.selection.on_mouse_up(img.width, img.height);
+        } else {
+            self.selection.deselect();
+        }
         self.invalidate();
         self.update_title();
     }

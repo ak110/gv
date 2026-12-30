@@ -212,6 +212,13 @@ unsafe fn create_file_operation(
     hwnd: HWND,
     flags: FILEOPERATION_FLAGS,
 ) -> Result<windows::Win32::UI::Shell::IFileOperation> {
+    #[cfg(test)]
+    let flags = if test_driver::confirm_overwrite() {
+        const FOFLAG_NOCONFIRMATION: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(0x0010);
+        flags | FOFLAG_NOCONFIRMATION
+    } else {
+        flags
+    };
     unsafe {
         let op: windows::Win32::UI::Shell::IFileOperation =
             windows::Win32::System::Com::CoCreateInstance(
@@ -265,6 +272,7 @@ pub(crate) mod test_driver {
         selected: Option<PathBuf>,
         operations: CapturedOperations,
         allow_real_operations: bool,
+        confirm_overwrite: bool,
     }
 
     thread_local! {
@@ -275,19 +283,32 @@ pub(crate) mod test_driver {
         selected: PathBuf,
         action: impl FnOnce(),
     ) -> CapturedOperations {
-        with_driver(selected, false, action)
+        with_driver(selected, false, false, action)
     }
 
     pub(crate) fn with_selected_path_and_real_operations(
         selected: PathBuf,
         action: impl FnOnce(),
     ) -> CapturedOperations {
-        with_driver(selected, true, action)
+        with_driver(selected, true, false, action)
+    }
+
+    pub(crate) fn with_confirmed_overwrite(selected: PathBuf, action: impl FnOnce()) {
+        with_driver(selected, true, true, action);
+    }
+
+    pub(super) fn confirm_overwrite() -> bool {
+        DRIVER.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|driver| driver.confirm_overwrite)
+        })
     }
 
     fn with_driver(
         selected: PathBuf,
         allow_real_operations: bool,
+        confirm_overwrite: bool,
         action: impl FnOnce(),
     ) -> CapturedOperations {
         struct Reset;
@@ -303,6 +324,7 @@ pub(crate) mod test_driver {
                         selected: Some(selected),
                         operations: Vec::new(),
                         allow_real_operations,
+                        confirm_overwrite,
                     })
                     .is_none()
             );

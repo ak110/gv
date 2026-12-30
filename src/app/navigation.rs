@@ -4,8 +4,14 @@ use crate::file_list::Navigation;
 
 impl AppWindow {
     pub(super) fn change_image(&mut self, f: impl FnOnce(&mut Document)) {
-        self.carry_over_selection(self.document.is_edited());
+        let edited = self.document.is_edited();
+        let source = self.document.current_source().cloned();
         f(&mut self.document);
+        if source.as_ref() != self.document.current_source()
+            || (edited && !self.document.is_edited())
+        {
+            self.carry_over_selection(edited);
+        }
         self.process_document_events();
     }
 

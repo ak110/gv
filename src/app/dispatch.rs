@@ -258,6 +258,7 @@ impl WindowState {
                 | WM_MOUSEWHEEL
                 | WM_LBUTTONDOWN
                 | WM_LBUTTONUP
+                | WM_CAPTURECHANGED
                 | WM_LBUTTONDBLCLK
                 | WM_MBUTTONUP
                 | WM_MOUSEMOVE
@@ -286,8 +287,8 @@ impl WindowState {
                 ))),
                 WM_DOCUMENT_EVENT => self.pending_document.set(true),
                 WM_KEYDOWN | WM_SYSKEYDOWN | WM_MOUSEWHEEL | WM_LBUTTONDOWN | WM_LBUTTONUP
-                | WM_LBUTTONDBLCLK | WM_MBUTTONUP | WM_MOUSEMOVE | WM_TIMER | WM_COMMAND
-                | WM_DROPFILES | WM_CLOSE => self
+                | WM_CAPTURECHANGED | WM_LBUTTONDBLCLK | WM_MBUTTONUP | WM_MOUSEMOVE | WM_TIMER
+                | WM_COMMAND | WM_DROPFILES | WM_CLOSE => self
                     .pending_messages
                     .borrow_mut()
                     .push_back((msg, wparam, lparam)),

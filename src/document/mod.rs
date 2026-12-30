@@ -707,11 +707,15 @@ impl Document {
     }
 
     pub fn file_saved(&mut self, path: &Path) {
+        self.forget_saved_at(path);
+        self.invalidate_cache();
+        self.schedule_prefetch();
+    }
+
+    fn forget_saved_at(&mut self, path: &Path) {
         let canonical = Self::canonicalize(path);
         self.kept_edits
             .forget_saved_at(canonical.as_deref().unwrap_or(path));
-        self.invalidate_cache();
-        self.schedule_prefetch();
     }
 
     fn invalidate_cache(&mut self) {
@@ -1583,6 +1587,18 @@ impl Document {
             self.file_list.remove_at(index);
         }
         self.after_list_removal();
+    }
+
+    pub fn remove_moved_from_list(
+        &mut self,
+        indices: &[usize],
+        destinations: impl IntoIterator<Item = PathBuf>,
+    ) {
+        self.keep_current_edit();
+        for path in destinations {
+            self.forget_saved_at(&path);
+        }
+        self.remove_indices_from_list(indices);
     }
 
     pub fn remove_marked_from_list(&mut self) {

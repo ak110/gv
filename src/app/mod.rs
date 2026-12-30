@@ -637,6 +637,10 @@ impl AppWindow {
                 app.on_lbutton_up();
                 return Some(LRESULT(0));
             }
+            WM_CAPTURECHANGED => {
+                app.finish_selection_drag();
+                return Some(LRESULT(0));
+            }
             WM_LBUTTONDBLCLK => {
                 let chord = InputChord::Mouse {
                     button: MouseButton::LeftDoubleClick,

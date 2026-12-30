@@ -316,25 +316,56 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_prompt_leaves_no_selection_drag() {
-        let dir = TempDir::new("edit_drag");
-        let app = open_images(&dir, 1);
+    fn removing_other_rows_keeps_the_selection_on_an_edited_image() {
+        let dir = TempDir::new("edit_remove_selection");
+        let app = open_images(&dir, 2);
+        act(&app, Action::NavigateLast);
         edit(&app);
         app.with_app(AppWindow::on_paint);
-        let rect = *app.borrow().renderer.last_draw_rect().unwrap();
-        let point = |x: f32| {
-            let (x, y) = (rect.x + rect.width * x, rect.y + rect.height * x);
-            LPARAM(((y as isize) << 16) | x as isize)
-        };
-        app.with_app(|state| state.on_lbutton_down(point(0.1)));
-        app.with_app(|state| state.on_mouse_move(point(0.6)));
-        assert!(app.borrow().selection.is_dragging());
-        with_test_driver(cancel_test_dialog, || act(&app, Action::Reload));
-        let selected = app.borrow().selection.current_rect();
-        assert!(selected.is_some());
-        app.with_app(|state| state.on_mouse_move(point(0.9)));
-        assert_eq!(app.borrow().selection.current_rect(), selected);
+        app.drag_select((0, 0), (3, 3));
+        let selected = app.borrow().selection.current_rect().unwrap();
+        act(&app, Action::MarkedRemoveFromList);
+        assert_eq!(app.borrow().selection.current_rect(), Some(selected));
+        app.with_app(|state| {
+            state.document.navigate(crate::file_list::Navigation::To(0));
+            state.document.mark_current();
+            state.document.navigate(crate::file_list::Navigation::Last);
+        });
+        act(&app, Action::MarkedRemoveFromList);
+        assert_eq!(app.borrow().document.file_list().len(), 1);
+        assert!(shows_edit(&app));
+        assert_eq!(app.borrow().selection.current_rect(), Some(selected));
         app.destroy();
+    }
+
+    #[test]
+    fn cancelled_prompt_and_capture_loss_end_selection_drag() {
+        use windows::Win32::UI::WindowsAndMessaging::{WM_CAPTURECHANGED, WM_MOUSEMOVE};
+        for capture_lost in [false, true] {
+            let dir = TempDir::new("edit_drag");
+            let app = open_images(&dir, 1);
+            edit(&app);
+            app.with_app(AppWindow::on_paint);
+            let rect = *app.borrow().renderer.last_draw_rect().unwrap();
+            let point = |x: f32| {
+                let (x, y) = (rect.x + rect.width * x, rect.y + rect.height * x);
+                LPARAM(((y as isize) << 16) | x as isize)
+            };
+            app.with_app(|state| state.on_lbutton_down(point(0.1)));
+            app.with_app(|state| state.on_mouse_move(point(0.6)));
+            assert!(app.borrow().selection.is_dragging());
+            if capture_lost {
+                app.send(WM_CAPTURECHANGED, 0, 0);
+            } else {
+                with_test_driver(cancel_test_dialog, || act(&app, Action::Reload));
+            }
+            assert!(!app.borrow().selection.is_dragging());
+            let selected = app.borrow().selection.current_rect();
+            assert!(selected.is_some());
+            app.send(WM_MOUSEMOVE, 0, point(0.9).0);
+            assert_eq!(app.borrow().selection.current_rect(), selected);
+            app.destroy();
+        }
     }
 
     fn listed_labels(app: &TestApp) -> Vec<String> {
