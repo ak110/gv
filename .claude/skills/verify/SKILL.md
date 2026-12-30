@@ -29,7 +29,7 @@ description: 公開済みの配布版をWindows CIで起動し、マウス・キ
 
    ```bash
    gh run list --workflow=verify.yaml --branch=<ブランチ> --commit=<OID> --json databaseId,status
-   gh run watch <databaseId> --exit-status
+   gh run watch <databaseId> --exit-status --interval 15
    ```
 
 バージョンや操作を変えて同じブランチで再実行する時は、手順2と同じ方法で新しいコミットを作り、前回のOIDを条件に置き換える。
