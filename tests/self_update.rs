@@ -55,6 +55,7 @@ fn real_process_times_out_before_touching_files_while_parent_is_alive() {
         &[],
         pid,
         Some(std::fs::File::create(&stderr_log).unwrap()),
+        Some(std::time::Duration::from_millis(500)),
     )
     .unwrap();
     assert!(!updater.wait().unwrap().success());
@@ -110,6 +111,7 @@ fn real_process_apply_update_special_chars_and_parent_wait() {
         &[extra_src],
         parent_pid,
         Some(stderr_file),
+        None,
     )
     .unwrap();
 

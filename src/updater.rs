@@ -120,7 +120,7 @@ pub fn perform_update(info: &UpdateInfo) -> Result<bool> {
 
 fn prepare_update(info: &UpdateInfo, exe_path: &Path, temp_dir: &Path) -> Result<bool> {
     prepare_update_with(info, exe_path, temp_dir, |staged, target, work, extras| {
-        launch_updater_exe(staged, target, work, extras, std::process::id(), None).map(drop)
+        launch_updater_exe(staged, target, work, extras, std::process::id(), None, None).map(drop)
     })
 }
 
@@ -232,6 +232,7 @@ struct ApplyUpdateArgs {
     work_dir: PathBuf,
     extra_names: Vec<OsString>,
     no_ui: bool,
+    wait_timeout: Duration,
 }
 
 fn parse_apply_update_args(args: &[OsString], staged_exe: PathBuf) -> Result<ApplyUpdateArgs> {
@@ -240,6 +241,7 @@ fn parse_apply_update_args(args: &[OsString], staged_exe: PathBuf) -> Result<App
     let mut work_dir: Option<PathBuf> = None;
     let mut extra_names = Vec::new();
     let mut no_ui = false;
+    let mut wait_timeout = WAIT_EXIT_TIMEOUT;
 
     let mut i = 0;
     while i < args.len() {
@@ -268,6 +270,13 @@ fn parse_apply_update_args(args: &[OsString], staged_exe: PathBuf) -> Result<App
                 extra_names.push(val.clone());
                 i += 2;
             }
+            (Some(launch::WAIT_TIMEOUT_ARG), Some(val)) => {
+                let ms = val.to_str().and_then(|s| s.parse().ok());
+                wait_timeout = Duration::from_millis(ms.with_context(|| {
+                    format!("{} を数値として解釈できません", launch::WAIT_TIMEOUT_ARG)
+                })?);
+                i += 2;
+            }
             _ => anyhow::bail!("不明な更新引数: {}", args[i].to_string_lossy()),
         }
     }
@@ -279,6 +288,7 @@ fn parse_apply_update_args(args: &[OsString], staged_exe: PathBuf) -> Result<App
         work_dir: work_dir.context("--work-dir が指定されていません")?,
         extra_names,
         no_ui,
+        wait_timeout,
     })
 }
 
@@ -781,7 +791,7 @@ pub fn run_apply_update_from_args(args: &[OsString]) -> i32 {
             return 1;
         }
     };
-    if let Err(e) = wait_for_process_exit(parsed.pid, WAIT_EXIT_TIMEOUT) {
+    if let Err(e) = wait_for_process_exit(parsed.pid, parsed.wait_timeout) {
         report_update_error(
             parsed.no_ui,
             "元のぐらびゅの終了を確認できませんでした",
@@ -997,6 +1007,7 @@ mod tests {
                 work_dir: work.clone(),
                 extra_names: vec!["README.md".into()],
                 no_ui: true,
+                wait_timeout: WAIT_EXIT_TIMEOUT,
             };
             std::fs::write(&target, b"old").unwrap();
             std::fs::write(&args.staged_exe, b"new").unwrap();
@@ -1051,6 +1062,7 @@ mod tests {
             work_dir: dir.path().to_path_buf(),
             extra_names: vec!["ぐらびゅ.default.toml".into(), "README.md".into()],
             no_ui: true,
+            wait_timeout: WAIT_EXIT_TIMEOUT,
         };
         let mut ops = FsUpdateOps::new(&args, |_| Ok(())).unwrap();
         ops.backup_target().unwrap();
@@ -1108,6 +1120,7 @@ mod tests {
             work_dir: work,
             extra_names: vec![OsString::from("ぐらびゅ.default.toml")],
             no_ui: true,
+            wait_timeout: WAIT_EXIT_TIMEOUT,
         };
         let mut launched = None;
         let mut ops = FsUpdateOps::new(&args, |p| {
@@ -1150,6 +1163,7 @@ mod tests {
             work_dir: work,
             extra_names: vec![OsString::from("first.toml"), OsString::from("second.toml")],
             no_ui: true,
+            wait_timeout: WAIT_EXIT_TIMEOUT,
         };
         let mut launched = false;
         let mut ops = FsUpdateOps::new(&args, |_| {
@@ -1202,6 +1216,7 @@ mod tests {
             work_dir: work,
             extra_names: vec![OsString::from("locked.toml")],
             no_ui: true,
+            wait_timeout: WAIT_EXIT_TIMEOUT,
         };
         let mut ops = FsUpdateOps::new(&args, |_| Ok(())).unwrap();
         let err = execute_update_with_ops(&mut ops).unwrap_err();
@@ -1258,6 +1273,7 @@ mod tests {
         assert_eq!(parsed.pid, 42);
         assert_eq!(parsed.target_exe, Path::new(r"C:\app\ぐらびゅ.exe"));
         assert_eq!(parsed.work_dir, Path::new(r"C:\tmp\work"));
+        assert_eq!(parsed.wait_timeout, Duration::from_secs(30));
         assert_eq!(
             parsed.extra_names,
             vec![OsString::from("ぐらびゅ.default.toml")]
@@ -1283,6 +1299,7 @@ mod tests {
             work_dir: work,
             extra_names: Vec::new(),
             no_ui: true,
+            wait_timeout: WAIT_EXIT_TIMEOUT,
         };
         let mut ops = FsUpdateOps::new(&args, |_| Ok(())).unwrap();
         ops.backup_target().unwrap();

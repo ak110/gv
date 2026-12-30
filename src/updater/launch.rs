@@ -1,10 +1,13 @@
 use anyhow::{Context as _, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// 公開済みの古い版が新しい実行ファイルを起動する時の公開契約。 (pyfltr: allow-comment)
 /// `--pid`・`--target`・`--work-dir`・`--extra`を含め、将来の版でも互換性を保つ。 (pyfltr: allow-comment)
 pub const APPLY_UPDATE_ARG: &str = "--apply-update";
+/// 終了待機の時間切れの試験を短くするための引数。通常の更新では渡さず、既定の待機時間を使う。 (pyfltr: allow-comment)
+pub(super) const WAIT_TIMEOUT_ARG: &str = "--wait-timeout-ms";
 
 pub(super) fn build_apply_update_args(
     pid: u32,
@@ -36,6 +39,7 @@ pub(super) fn launch_updater_exe(
     extra_files: &[PathBuf],
     pid: u32,
     error_log: Option<std::fs::File>,
+    wait_timeout: Option<Duration>,
 ) -> Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
@@ -54,6 +58,11 @@ pub(super) fn launch_updater_exe(
 
     if let Some(file) = error_log {
         command.arg("--no-ui").stderr(file);
+    }
+    if let Some(timeout) = wait_timeout {
+        command
+            .arg(WAIT_TIMEOUT_ARG)
+            .arg(timeout.as_millis().to_string());
     }
     command
         .spawn()
