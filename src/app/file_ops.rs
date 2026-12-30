@@ -535,14 +535,14 @@ impl AppWindow {
                 return;
             }
         };
-        if let Err(e) = self.document.open_single(&path) {
+        let result = self.document.open_single(&path);
+        self.update_selection(super::navigation::ImageChange::Open(&result));
+        if let Err(e) = result {
             self.show_error_title(
                 "貼り付けた画像を開けませんでした",
                 next_action::PASTE_OPEN,
                 Some(&format!("{e:#}")),
             );
-        } else {
-            self.selection.deselect();
         }
         self.process_document_events();
     }

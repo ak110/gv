@@ -2,21 +2,32 @@ use super::{AppWindow, discard, next_action};
 use crate::document::Document;
 use crate::file_list::Navigation;
 
+pub(super) enum ImageChange<'a> {
+    Open(&'a anyhow::Result<()>),
+    WithinList { moved: bool, was_edited: bool },
+}
+
 impl AppWindow {
     pub(super) fn change_image(&mut self, f: impl FnOnce(&mut Document)) {
-        let edited = self.document.is_edited();
+        let was_edited = self.document.is_edited();
         let source = self.document.current_source().cloned();
         f(&mut self.document);
-        if source.as_ref() != self.document.current_source()
-            || (edited && !self.document.is_edited())
-        {
-            self.carry_over_selection(edited);
-        }
+        self.update_selection(ImageChange::WithinList {
+            moved: source.as_ref() != self.document.current_source(),
+            was_edited,
+        });
         self.process_document_events();
     }
 
-    pub(super) fn carry_over_selection(&mut self, edited: bool) {
-        if edited || !self.selection.is_selected() {
+    pub(super) fn update_selection(&mut self, change: ImageChange<'_>) {
+        let clear = match change {
+            ImageChange::Open(result) => result.is_ok(),
+            ImageChange::WithinList { moved, was_edited } => {
+                was_edited != self.document.is_edited()
+                    || (moved && (was_edited || !self.selection.is_selected()))
+            }
+        };
+        if clear || self.document.current_image().is_none() {
             self.selection.deselect();
         }
     }
@@ -50,13 +61,11 @@ impl AppWindow {
     }
 
     pub(super) fn action_shuffle_groups(&mut self) {
-        self.document.shuffle_groups();
-        self.process_document_events();
+        self.change_image(Document::shuffle_groups);
     }
 
     pub(super) fn action_shuffle_all(&mut self) {
-        self.document.shuffle_all();
-        self.process_document_events();
+        self.change_image(Document::shuffle_all);
     }
 
     pub(super) fn action_navigate_to_page(&mut self) {

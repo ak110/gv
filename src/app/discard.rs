@@ -175,15 +175,13 @@ impl AppWindow {
     }
 
     fn apply_navigation(&mut self, navigation: Navigation, discard: bool) {
-        let edited = self.document.is_edited();
+        let was_edited = self.document.is_edited();
         let moved = if discard {
             self.document.navigate_discarding_edit(navigation)
         } else {
             self.document.navigate(navigation)
         };
-        if moved {
-            self.carry_over_selection(edited);
-        }
+        self.update_selection(super::navigation::ImageChange::WithinList { moved, was_edited });
         self.process_document_events();
     }
 }
@@ -316,25 +314,71 @@ mod tests {
     }
 
     #[test]
-    fn removing_other_rows_keeps_the_selection_on_an_edited_image() {
+    fn selection_follows_the_displayed_image_across_operations() {
+        use crate::app::file_ops::PastedImageFiles;
+
         let dir = TempDir::new("edit_remove_selection");
         let app = open_images(&dir, 2);
-        act(&app, Action::NavigateLast);
+        let select = || {
+            app.with_app(AppWindow::on_paint);
+            app.drag_select((0, 0), (3, 3));
+            app.borrow().selection.current_rect().unwrap()
+        };
+        let selection = || app.borrow().selection.current_rect();
+        let selected = select();
+        with_selected_path(dir.join("missing.png"), || act(&app, Action::OpenFile));
+        assert!(app.title().contains("ファイルを開けませんでした"));
+        assert_eq!(selection(), Some(selected));
+        with_selected_path(dir.join("0.png"), || act(&app, Action::OpenFile));
+        assert!(selection().is_none());
+
+        let selected = select();
+        act(&app, Action::MarkSet);
+        act(&app, Action::NavigateForward);
+        assert_eq!(app.borrow().document.file_list().current_index(), Some(1));
+        assert_eq!(selection(), Some(selected));
         edit(&app);
-        app.with_app(AppWindow::on_paint);
-        app.drag_select((0, 0), (3, 3));
-        let selected = app.borrow().selection.current_rect().unwrap();
-        act(&app, Action::MarkedRemoveFromList);
-        assert_eq!(app.borrow().selection.current_rect(), Some(selected));
-        app.with_app(|state| {
-            state.document.navigate(crate::file_list::Navigation::To(0));
-            state.document.mark_current();
-            state.document.navigate(crate::file_list::Navigation::Last);
+        with_selected_path(dir.join("0.png"), || {
+            with_test_driver(cancel_test_dialog, || act(&app, Action::OpenFile));
         });
+        assert_eq!(selection(), Some(selected));
+        act(&app, Action::NavigateLast);
+        assert_eq!(selection(), Some(selected));
         act(&app, Action::MarkedRemoveFromList);
         assert_eq!(app.borrow().document.file_list().len(), 1);
         assert!(shows_edit(&app));
-        assert_eq!(app.borrow().selection.current_rect(), Some(selected));
+        assert_eq!(selection(), Some(selected));
+        act(&app, Action::MarkedRemoveFromList);
+        assert_eq!(selection(), Some(selected));
+        act(&app, Action::NavigateForward);
+        assert_eq!(selection(), Some(selected));
+        with_test_driver(confirm_test_dialog, || act(&app, Action::Reload));
+        assert!(!shows_edit(&app));
+        assert!(selection().is_none());
+
+        let selected = select();
+        let paste = |path| {
+            app.with_app(|state| {
+                state.pasted_images = PastedImageFiles::new(path);
+                state.confirm_and_open_pasted_image(solid_image(4, 4, EDITED));
+            });
+        };
+        paste(dir.join("missing"));
+        assert!(app.title().contains("一時保存に失敗"));
+        assert_eq!(selection(), Some(selected));
+        paste(dir.to_path_buf());
+        assert!(shows_edit(&app));
+        assert!(selection().is_none());
+
+        select();
+        act(&app, Action::RemoveFromList);
+        assert!(app.borrow().document.current_image().is_none());
+        assert!(selection().is_none());
+        with_selected_path(dir.join("0.png"), || act(&app, Action::OpenFile));
+        select();
+        act(&app, Action::CloseAll);
+        assert!(app.borrow().document.current_image().is_none());
+        assert!(selection().is_none());
         app.destroy();
     }
 

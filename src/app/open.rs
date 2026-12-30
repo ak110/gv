@@ -91,10 +91,8 @@ impl AppWindow {
     pub(super) fn action_close_all(&mut self) {
         let prompt = self.discard_all_prompt(discard::CLOSE_ALL);
         self.after_discard_confirmed(prompt, |app| {
-            app.selection.deselect();
-            app.document.close_all();
             app.file_operation_directory.reset();
-            app.process_document_events();
+            app.change_image(crate::document::Document::close_all);
         });
     }
 
@@ -184,9 +182,7 @@ impl AppWindow {
         summary: &str,
         next_action: &str,
     ) -> bool {
-        if result.is_ok() || self.document.current_image().is_none() {
-            self.selection.deselect();
-        }
+        self.update_selection(super::navigation::ImageChange::Open(&result));
         if let Err(e) = result {
             self.show_error_title(summary, next_action, Some(&format!("{e:#}")));
             return false;
