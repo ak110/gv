@@ -9,6 +9,8 @@ import types
 import typing
 import unittest.mock
 
+import pytest
+
 from scripts import release
 
 
@@ -24,7 +26,11 @@ def _git(repository: pathlib.Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _repository(tmp_path: pathlib.Path) -> pathlib.Path:
+@pytest.fixture(name="repository")
+def _repository(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> pathlib.Path:
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "cargo-home"))
     repo = tmp_path / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / "dependency" / "src").mkdir(parents=True)
@@ -81,12 +87,9 @@ def _prepare_cli(
     )
 
 
-def test_prepare_keeps_dependencies_and_resumes_original_dispatch() -> None:
-    with tempfile.TemporaryDirectory(prefix="gv_release_test_") as work:
-        _check_prepare_resume(_repository(pathlib.Path(work)))
-
-
-def _check_prepare_resume(repository: pathlib.Path) -> None:
+def test_prepare_keeps_dependencies_and_resumes_original_dispatch(
+    repository: pathlib.Path,
+) -> None:
     source = _git(repository, "rev-parse", "HEAD")
     before = tomllib.loads((repository / "Cargo.lock").read_text(encoding="utf-8"))
     first = _prepare_cli(repository, source)
@@ -118,44 +121,40 @@ def _check_prepare_resume(repository: pathlib.Path) -> None:
     assert _git(repository, "rev-parse", "HEAD") == released
 
 
-def test_prepare_rejects_unrelated_existing_tag() -> None:
-    with tempfile.TemporaryDirectory(prefix="gv_release_test_") as work:
-        repository = _repository(pathlib.Path(work))
-        base = _git(repository, "rev-parse", "HEAD")
-        (repository / "docs" / "public").mkdir(parents=True)
-        (repository / "docs" / "public" / "version.json").write_text(
-            "{}", encoding="utf-8"
-        )
-        _git(repository, "add", ".")
-        _git(repository, "commit", "-m", "別の起動元")
-        source = _git(repository, "rev-parse", "HEAD")
-        _git(repository, "checkout", "--detach", base)
-        _prepare_cli(repository, base)
-        _git(repository, "add", "Cargo.toml", "Cargo.lock")
-        _git(repository, "commit", "-m", "別の起動元からのリリース")
-        _git(repository, "tag", "v1.2.4")
-        original_tag = _git(repository, "rev-parse", "v1.2.4")
-        _git(repository, "checkout", "--detach", source)
-        with (
-            contextlib.chdir(repository),
-            unittest.TestCase().assertRaisesRegex(
-                ValueError, "この起動元のリリースではない"
-            ),
-        ):
-            release.prepare(source, "PATCH")
-        assert _git(repository, "rev-parse", "v1.2.4") == original_tag
-        assert _git(repository, "rev-parse", "HEAD") == source
-        assert _git(repository, "status", "--porcelain") == ""
+def test_prepare_rejects_unrelated_existing_tag(repository: pathlib.Path) -> None:
+    base = _git(repository, "rev-parse", "HEAD")
+    (repository / "docs" / "public").mkdir(parents=True)
+    (repository / "docs" / "public" / "version.json").write_text("{}", encoding="utf-8")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "別の起動元")
+    source = _git(repository, "rev-parse", "HEAD")
+    _git(repository, "checkout", "--detach", base)
+    _prepare_cli(repository, base)
+    _git(repository, "add", "Cargo.toml", "Cargo.lock")
+    _git(repository, "commit", "-m", "別の起動元からのリリース")
+    _git(repository, "tag", "v1.2.4")
+    original_tag = _git(repository, "rev-parse", "v1.2.4")
+    _git(repository, "checkout", "--detach", source)
+    with (
+        contextlib.chdir(repository),
+        unittest.TestCase().assertRaisesRegex(
+            ValueError, "この起動元のリリースではない"
+        ),
+    ):
+        release.prepare(source, "PATCH")
+    assert _git(repository, "rev-parse", "v1.2.4") == original_tag
+    assert _git(repository, "rev-parse", "HEAD") == source
+    assert _git(repository, "status", "--porcelain") == ""
 
 
-def test_prepare_preserves_minor_and_major_updates() -> None:
-    for bump, version in [("MINOR", "1.3.0"), ("MAJOR", "2.0.0")]:
-        with tempfile.TemporaryDirectory(prefix="gv_release_bump_") as work:
-            repository = _repository(pathlib.Path(work))
-            source = _git(repository, "rev-parse", "HEAD")
-            result = _prepare_cli(repository, source, bump)
-            assert result["version"] == version
-            assert result["tag"] == f"v{version}"
+@pytest.mark.parametrize(("bump", "version"), [("MINOR", "1.3.0"), ("MAJOR", "2.0.0")])
+def test_prepare_preserves_minor_and_major_updates(
+    repository: pathlib.Path, bump: str, version: str
+) -> None:
+    source = _git(repository, "rev-parse", "HEAD")
+    result = _prepare_cli(repository, source, bump)
+    assert result["version"] == version
+    assert result["tag"] == f"v{version}"
 
 
 def test_publish_verifies_the_archive_actually_distributed() -> None:
