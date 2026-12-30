@@ -37,7 +37,7 @@ const DPI_SCALE: f64 = 1.5625;
 /// 描画先・読み取り用テクスチャとCPUバッファの画素データを各64MiB、合計192MiB以内にする。 (pyfltr: allow-comment)
 const MAX_RENDER_SIDE: f64 = 4096.0;
 
-pub fn get_pdf_page_count(pdf_path: &Path) -> Result<u32> {
+fn open_pdf_document(pdf_path: &Path) -> Result<PdfDocument> {
     let clean_path = crate::util::strip_extended_length_prefix(pdf_path);
     let path_str = clean_path.to_str().unwrap_or("");
     if path_str.is_empty() {
@@ -50,31 +50,20 @@ pub fn get_pdf_page_count(pdf_path: &Path) -> Result<u32> {
         .join()
         .context("StorageFile非同期取得失敗")?;
 
-    let doc = PdfDocument::LoadFromFileAsync(&file)
+    PdfDocument::LoadFromFileAsync(&file)
         .context("PdfDocument読み込み失敗")?
         .join()
-        .context("PdfDocument非同期読み込み失敗")?;
+        .context("PdfDocument非同期読み込み失敗")
+}
 
-    doc.PageCount().context("ページ数取得失敗")
+pub fn get_pdf_page_count(pdf_path: &Path) -> Result<u32> {
+    open_pdf_document(pdf_path)?
+        .PageCount()
+        .context("ページ数取得失敗")
 }
 
 pub fn render_pdf_page(pdf_path: &Path, page_index: u32) -> Result<DecodedImage> {
-    let clean_path = crate::util::strip_extended_length_prefix(pdf_path);
-    let path_str = clean_path.to_str().unwrap_or("");
-    if path_str.is_empty() {
-        anyhow::bail!("無効なパス: {}", pdf_path.display());
-    }
-
-    let hstring = windows::core::HSTRING::from(path_str);
-    let file = StorageFile::GetFileFromPathAsync(&hstring)
-        .context("StorageFile取得失敗")?
-        .join()
-        .context("StorageFile非同期取得失敗")?;
-
-    let doc = PdfDocument::LoadFromFileAsync(&file)
-        .context("PdfDocument読み込み失敗")?
-        .join()
-        .context("PdfDocument非同期読み込み失敗")?;
+    let doc = open_pdf_document(pdf_path)?;
 
     let page_count = doc.PageCount().context("ページ数取得失敗")?;
     if page_index >= page_count {
@@ -227,24 +216,23 @@ fn render_page_to_rgba(page: &PdfPage, width: u32, height: u32) -> Result<Decode
     })
 }
 
-/// STAメインスレッドから安全にPDFページ数を取得する
-/// WinRT非同期APIはSTAでブロッキング待ちするとデッドロックするため、
-/// MTAスレッドに委譲して実行する。
 pub fn get_pdf_page_count_safe(pdf_path: &Path) -> Result<u32> {
-    let path = pdf_path.to_path_buf();
-    std::thread::spawn(move || {
-        let _com = crate::util::MtaGuard::init().context("PDFスレッドのCOM初期化失敗")?;
-        get_pdf_page_count(&path)
-    })
-    .join()
-    .map_err(|_| anyhow::anyhow!("PDFスレッドがパニック"))?
+    run_pdf_in_mta(pdf_path, get_pdf_page_count)
 }
 
 pub fn render_pdf_page_safe(pdf_path: &Path, page_index: u32) -> Result<DecodedImage> {
+    run_pdf_in_mta(pdf_path, move |path| render_pdf_page(path, page_index))
+}
+
+/// WinRT非同期APIの完了をSTAで待つとデッドロックするため、MTAスレッドで実行する。 (pyfltr: allow-comment)
+fn run_pdf_in_mta<T: Send + 'static>(
+    pdf_path: &Path,
+    operation: impl FnOnce(&Path) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let path = pdf_path.to_path_buf();
     std::thread::spawn(move || {
         let _com = crate::util::MtaGuard::init().context("PDFスレッドのCOM初期化失敗")?;
-        render_pdf_page(&path, page_index)
+        operation(&path)
     })
     .join()
     .map_err(|_| anyhow::anyhow!("PDFスレッドがパニック"))?

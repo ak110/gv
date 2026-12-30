@@ -19,75 +19,63 @@ pub(super) fn delete_key_tree(hkey: HKEY, subkey: &str) -> Result<()> {
 }
 
 pub(super) fn set_key_value(root: HKEY, subkey: &str, value: &str) -> Result<()> {
-    let wide_key = to_wide(subkey);
-    let wide_val = to_wide(value);
-
-    let mut hkey = HKEY::default();
-    let result = unsafe {
-        RegCreateKeyW(
-            root,
-            windows::core::PCWSTR(wide_key.as_ptr()),
-            std::ptr::from_mut(&mut hkey),
-        )
-    };
-    if result != ERROR_SUCCESS {
-        anyhow::bail!("レジストリキー作成失敗: {subkey}");
-    }
-
-    // SAFETY: wide_val は直上で作成した Vec<u16> でありこのブロック内で借用が有効。
-    // from_raw_parts は wide_val.len() * 2 バイトを u8 スライスとして参照しており範囲内に収まる。
-    let result = unsafe {
-        RegSetValueExW(
-            hkey,
-            None,
-            None,
-            REG_SZ,
-            Some(std::slice::from_raw_parts(
-                wide_val.as_ptr().cast::<u8>(),
-                wide_val.len() * 2,
-            )),
-        )
-    };
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-    if result != ERROR_SUCCESS {
-        anyhow::bail!("レジストリ値設定失敗: {subkey}");
-    }
-    Ok(())
+    write_value(root, subkey, RegistryValue::Default(value))
 }
 
 fn add_open_with_progid(extension: &str, progid: &str) -> Result<()> {
     let subkey = format!(r"Software\Classes\{extension}\OpenWithProgids");
-    let wide_key = to_wide(&subkey);
-    let wide_progid = to_wide(progid);
+    write_value(
+        HKEY_CURRENT_USER,
+        &subkey,
+        RegistryValue::OpenWith { extension, progid },
+    )
+}
+
+enum RegistryValue<'a> {
+    Default(&'a str),
+    OpenWith { extension: &'a str, progid: &'a str },
+}
+
+fn write_value(root: HKEY, subkey: &str, value: RegistryValue<'_>) -> Result<()> {
+    use windows::core::PCWSTR;
 
     let mut hkey = HKEY::default();
-    let result = unsafe {
-        RegCreateKeyW(
-            HKEY_CURRENT_USER,
-            windows::core::PCWSTR(wide_key.as_ptr()),
-            std::ptr::from_mut(&mut hkey),
-        )
-    };
+    let result = unsafe { RegCreateKeyW(root, PCWSTR(to_wide(subkey).as_ptr()), &raw mut hkey) };
     if result != ERROR_SUCCESS {
-        anyhow::bail!("OpenWithProgids キー作成失敗: {extension}");
+        match value {
+            RegistryValue::Default(_) => anyhow::bail!("レジストリキー作成失敗: {subkey}"),
+            RegistryValue::OpenWith { extension, .. } => {
+                anyhow::bail!("OpenWithProgids キー作成失敗: {extension}")
+            }
+        }
     }
 
-    let result = unsafe {
-        RegSetValueExW(
-            hkey,
-            windows::core::PCWSTR(wide_progid.as_ptr()),
-            None,
-            REG_NONE,
-            None,
-        )
+    let wide;
+    let (name, kind, data) = match value {
+        RegistryValue::Default(text) => {
+            wide = to_wide(text);
+            // SAFETY: 初期化済みのu16全体をバイト単位で借り、書き込みが終わるまでwideを保持する。
+            let bytes = unsafe {
+                std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), size_of_val(wide.as_slice()))
+            };
+            (PCWSTR::null(), REG_SZ, Some(bytes))
+        }
+        RegistryValue::OpenWith { progid, .. } => {
+            wide = to_wide(progid);
+            (PCWSTR(wide.as_ptr()), REG_NONE, None)
+        }
     };
+    let result = unsafe { RegSetValueExW(hkey, name, None, kind, data) };
     unsafe {
         let _ = RegCloseKey(hkey);
     }
     if result != ERROR_SUCCESS {
-        anyhow::bail!("OpenWithProgids 値設定失敗: {extension} -> {progid}");
+        match value {
+            RegistryValue::Default(_) => anyhow::bail!("レジストリ値設定失敗: {subkey}"),
+            RegistryValue::OpenWith { extension, progid } => {
+                anyhow::bail!("OpenWithProgids 値設定失敗: {extension} -> {progid}")
+            }
+        }
     }
     Ok(())
 }
@@ -115,65 +103,41 @@ fn remove_open_with_progid(extension: &str, progid: &str) {
     }
 }
 
-use crate::bookmark::{BOOKMARK_EXTENSION, LEGACY_BOOKMARK_EXTENSION, OLD_BOOKMARK_EXTENSION};
+use crate::bookmark::{BOOKMARK_EXTENSIONS, OLD_BOOKMARK_EXTENSION};
 use crate::image::StandardDecoder;
 
 const IMAGE_PROGID: &str = "gv.ImageFile";
 const ARCHIVE_PROGID: &str = "gv.ArchiveFile";
 const BOOKMARK_PROGID: &str = "gv.Bookmark";
 
-const OLD_IMAGE_PROGID: &str = "gv3.ImageFile";
-const OLD_ARCHIVE_PROGID: &str = "gv3.ArchiveFile";
-const OLD_BOOKMARK_PROGID: &str = "gv3.Bookmark";
-
 pub fn register() -> Result<()> {
     let _ = cleanup_old_progids();
 
     let exe = exe_path()?;
+    let command = format!("\"{exe}\" \"%1\"");
+    let register_command = |progid: &str, label: &str| {
+        let key = format!(r"Software\Classes\{progid}");
+        set_key_value(HKEY_CURRENT_USER, &key, label)?;
+        set_key_value(
+            HKEY_CURRENT_USER,
+            &format!(r"{key}\shell\open\command"),
+            &command,
+        )
+    };
+    let register_icon = |progid: &str, icon: u32| {
+        set_key_value(
+            HKEY_CURRENT_USER,
+            &format!(r"Software\Classes\{progid}\DefaultIcon"),
+            &format!("\"{exe}\",{icon}"),
+        )
+    };
 
-    let progid_key = format!(r"Software\Classes\{IMAGE_PROGID}");
-    set_key_value(HKEY_CURRENT_USER, &progid_key, "ぐらびゅ 画像ファイル")?;
-    set_key_value(
-        HKEY_CURRENT_USER,
-        &format!(r"{progid_key}\shell\open\command"),
-        &format!("\"{exe}\" \"%1\""),
-    )?;
-
-    let progid_key = format!(r"Software\Classes\{ARCHIVE_PROGID}");
-    set_key_value(
-        HKEY_CURRENT_USER,
-        &progid_key,
-        "ぐらびゅ アーカイブファイル",
-    )?;
-    set_key_value(
-        HKEY_CURRENT_USER,
-        &format!(r"{progid_key}\shell\open\command"),
-        &format!("\"{exe}\" \"%1\""),
-    )?;
-
-    set_key_value(
-        HKEY_CURRENT_USER,
-        &format!(r"Software\Classes\{IMAGE_PROGID}\DefaultIcon"),
-        &format!("\"{exe}\",1"),
-    )?;
-    set_key_value(
-        HKEY_CURRENT_USER,
-        &format!(r"Software\Classes\{ARCHIVE_PROGID}\DefaultIcon"),
-        &format!("\"{exe}\",2"),
-    )?;
-
-    let bm_key = format!(r"Software\Classes\{BOOKMARK_PROGID}");
-    set_key_value(HKEY_CURRENT_USER, &bm_key, "ぐらびゅ ブックマーク")?;
-    set_key_value(
-        HKEY_CURRENT_USER,
-        &format!(r"{bm_key}\shell\open\command"),
-        &format!("\"{exe}\" \"%1\""),
-    )?;
-    set_key_value(
-        HKEY_CURRENT_USER,
-        &format!(r"{bm_key}\DefaultIcon"),
-        &format!("\"{exe}\",2"),
-    )?;
+    register_command(IMAGE_PROGID, "ぐらびゅ 画像ファイル")?;
+    register_command(ARCHIVE_PROGID, "ぐらびゅ アーカイブファイル")?;
+    register_icon(IMAGE_PROGID, 1)?;
+    register_icon(ARCHIVE_PROGID, 2)?;
+    register_command(BOOKMARK_PROGID, "ぐらびゅ ブックマーク")?;
+    register_icon(BOOKMARK_PROGID, 2)?;
 
     for ext in crate::archive::generic_extensions() {
         remove_open_with_progid(ext, ARCHIVE_PROGID);
@@ -185,69 +149,53 @@ pub fn register() -> Result<()> {
     for ext in crate::archive::comic_extensions() {
         add_open_with_progid(ext, ARCHIVE_PROGID)?;
     }
-    add_open_with_progid(BOOKMARK_EXTENSION, BOOKMARK_PROGID)?;
-    add_open_with_progid(OLD_BOOKMARK_EXTENSION, BOOKMARK_PROGID)?;
-    add_open_with_progid(LEGACY_BOOKMARK_EXTENSION, BOOKMARK_PROGID)?;
-
+    for ext in BOOKMARK_EXTENSIONS {
+        add_open_with_progid(ext, BOOKMARK_PROGID)?;
+    }
     Ok(())
 }
 
 fn cleanup_old_progids() -> Result<()> {
-    delete_key_tree(
-        HKEY_CURRENT_USER,
-        &format!(r"Software\Classes\{OLD_IMAGE_PROGID}"),
-    )?;
-    delete_key_tree(
-        HKEY_CURRENT_USER,
-        &format!(r"Software\Classes\{OLD_ARCHIVE_PROGID}"),
-    )?;
-    delete_key_tree(
-        HKEY_CURRENT_USER,
-        &format!(r"Software\Classes\{OLD_BOOKMARK_PROGID}"),
-    )?;
-
-    for ext in StandardDecoder::extensions() {
-        remove_open_with_progid(ext, OLD_IMAGE_PROGID);
-    }
-    for ext in crate::archive::comic_extensions() {
-        remove_open_with_progid(ext, OLD_ARCHIVE_PROGID);
-    }
-    for ext in crate::archive::generic_extensions() {
-        remove_open_with_progid(ext, OLD_ARCHIVE_PROGID);
-    }
-    remove_open_with_progid(OLD_BOOKMARK_EXTENSION, OLD_BOOKMARK_PROGID);
-    Ok(())
+    remove_progids(
+        "gv3.ImageFile",
+        "gv3.ArchiveFile",
+        "gv3.Bookmark",
+        &[OLD_BOOKMARK_EXTENSION],
+    )
 }
 
 pub fn unregister() -> Result<()> {
     let _ = cleanup_old_progids();
+    remove_progids(
+        IMAGE_PROGID,
+        ARCHIVE_PROGID,
+        BOOKMARK_PROGID,
+        BOOKMARK_EXTENSIONS,
+    )
+}
 
-    delete_key_tree(
-        HKEY_CURRENT_USER,
-        &format!(r"Software\Classes\{IMAGE_PROGID}"),
-    )?;
-    delete_key_tree(
-        HKEY_CURRENT_USER,
-        &format!(r"Software\Classes\{ARCHIVE_PROGID}"),
-    )?;
-    delete_key_tree(
-        HKEY_CURRENT_USER,
-        &format!(r"Software\Classes\{BOOKMARK_PROGID}"),
-    )?;
+fn remove_progids(
+    image: &str,
+    archive: &str,
+    bookmark: &str,
+    bookmark_extensions: &[&str],
+) -> Result<()> {
+    for progid in [image, archive, bookmark] {
+        delete_key_tree(HKEY_CURRENT_USER, &format!(r"Software\Classes\{progid}"))?;
+    }
 
     for ext in StandardDecoder::extensions() {
-        remove_open_with_progid(ext, IMAGE_PROGID);
+        remove_open_with_progid(ext, image);
     }
     for ext in crate::archive::comic_extensions() {
-        remove_open_with_progid(ext, ARCHIVE_PROGID);
+        remove_open_with_progid(ext, archive);
     }
     for ext in crate::archive::generic_extensions() {
-        remove_open_with_progid(ext, ARCHIVE_PROGID);
+        remove_open_with_progid(ext, archive);
     }
-    remove_open_with_progid(BOOKMARK_EXTENSION, BOOKMARK_PROGID);
-    remove_open_with_progid(OLD_BOOKMARK_EXTENSION, BOOKMARK_PROGID);
-    remove_open_with_progid(LEGACY_BOOKMARK_EXTENSION, BOOKMARK_PROGID);
-
+    for ext in bookmark_extensions {
+        remove_open_with_progid(ext, bookmark);
+    }
     Ok(())
 }
 

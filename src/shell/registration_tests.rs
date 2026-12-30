@@ -78,6 +78,8 @@ fn explorer_entries_open_the_file_with_this_executable_until_unregistered() {
         (r".png\OpenWithProgids", "gv.ImageFile"),
         (r".cbz\OpenWithProgids", "gv.ArchiveFile"),
         (r".gvbm\OpenWithProgids", "gv.Bookmark"),
+        (r".gv3bm\OpenWithProgids", "gv.Bookmark"),
+        (r".gvb\OpenWithProgids", "gv.Bookmark"),
     ];
     association::set_key_value(
         HKEY_CURRENT_USER,
