@@ -13,6 +13,6 @@ overrides:
   vite: ^6.4.2
   esbuild: ^0.25.0
   "micromark-extension-math@3.1.0>katex": 0.18.2
-  # textlint の glob 13 系を GHSA-3g3m-2fjr-6pw4 の修正済みバージョンへ更新し、minimatch 11 系も取り込む。
-  # textlint が修正済みバージョンの glob を要求するようになったら撤去する。
-  "textlint@16.1.3>glob": ^14.0.2
+  # textlint の glob を GHSA-ph72-6qx5-m2gq の修正済みバージョン 15.0.5 以上へ更新し、minimatch も修正済みバージョンにする。
+  # この上書きなしで、textlint が要求する glob が 15.0.5 以上に解決し、minimatch も修正済みになったら撤去できる。
+  "textlint@16.1.3>glob": ^15.0.5
