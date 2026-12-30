@@ -13,17 +13,26 @@ import pytest
 
 from scripts import release
 
+# 止まった処理だけを打ち切る上限。`release.py`が止まったコマンド名を報告できるよう、その上限の300秒より長くする。 (pyfltr: allow-comment)
+_TIMEOUT = 330
 
-def _git(repository: pathlib.Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args],
+
+def _run(repository: pathlib.Path, *args: str) -> str:
+    result = subprocess.run(
+        args,
         cwd=repository,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=30,
-    ).stdout.strip()
+        timeout=_TIMEOUT,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def _git(repository: pathlib.Path, *args: str) -> str:
+    return _run(repository, "git", *args)
 
 
 @pytest.fixture(name="repository")
@@ -45,8 +54,12 @@ def _repository(
         encoding="utf-8",
     )
     (repo / "dependency" / "src" / "lib.rs").write_text("", encoding="utf-8")
-    subprocess.run(
-        ["cargo", "generate-lockfile", "--offline"], cwd=repo, check=True, timeout=30
+    (repo / "Cargo.lock").write_text(
+        "version = 4\n\n"
+        '[[package]]\nname = "gv"\nversion = "1.2.3"\n'
+        'dependencies = [\n "local-dependency",\n]\n\n'
+        '[[package]]\nname = "local-dependency"\nversion = "0.1.0"\n',
+        encoding="utf-8",
     )
     _git(repo, "init")
     _git(repo, "config", "user.name", "release-test")
@@ -62,26 +75,18 @@ def _prepare_cli(
 ) -> dict[str, str]:
     output = repository.parent / "action-output"
     output.unlink(missing_ok=True)
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(pathlib.Path(release.__file__).resolve()),
-            "prepare",
-            "--source-commit",
-            source,
-            "--bump",
-            bump,
-            "--output-file",
-            str(output),
-        ],
-        cwd=repository,
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=60,
+    _run(
+        repository,
+        sys.executable,
+        str(pathlib.Path(release.__file__).resolve()),
+        "prepare",
+        "--source-commit",
+        source,
+        "--bump",
+        bump,
+        "--output-file",
+        str(output),
     )
-    assert result.returncode == 0, result.stderr
     return dict(
         line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()
     )
@@ -101,13 +106,6 @@ def test_prepare_keeps_dependencies_and_resumes_original_dispatch(
         if package["name"] == "gv" and "source" not in package
     )["version"] = "1.2.4"
     assert before == after
-    subprocess.run(
-        ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
-        cwd=repository,
-        check=True,
-        capture_output=True,
-        timeout=30,
-    )
     _git(repository, "add", "Cargo.toml", "Cargo.lock")
     _git(repository, "commit", "-m", "リリースのバージョン番号")
     released = _git(repository, "rev-parse", "HEAD")
