@@ -46,17 +46,19 @@ fn real_process_times_out_before_touching_files_while_parent_is_alive() {
     let old = target.with_extension("exe.old");
     std::fs::write(&target, b"CURRENT").unwrap();
     std::fs::write(&old, b"PREVIOUS").unwrap();
-    let pid = std::process::id().to_string();
-    let output = Command::new(gv_exe())
-        .args(["--apply-update", "--no-ui", "--pid", &pid, "--target"])
-        .arg(&target)
-        .arg("--work-dir")
-        .arg(root.path())
-        .current_dir(root.path())
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
+    let pid = std::process::id();
+    let stderr_log = root.path().join("apply_stderr.log");
+    let mut updater = launch::launch_updater_exe(
+        &gv_exe(),
+        &target,
+        root.path(),
+        &[],
+        pid,
+        Some(std::fs::File::create(&stderr_log).unwrap()),
+    )
+    .unwrap();
+    assert!(!updater.wait().unwrap().success());
+    let stderr = std::fs::read_to_string(stderr_log).unwrap();
     assert!(
         stderr.contains(&format!("PID {pid}）の終了待機が時間切れになりました")),
         "{stderr}"
