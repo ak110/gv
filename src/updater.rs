@@ -20,9 +20,11 @@ const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// ureqの既定上限（10MB）を超えた配布物でも更新でき、異常な応答でディスクを埋めない値にする。 (pyfltr: allow-comment)
 const DOWNLOAD_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-/// 公開済みの古い版が新しい実行ファイルを起動する時の公開契約。 (pyfltr: allow-comment)
-/// `--pid`・`--target`・`--work-dir`・`--extra`を含め、将来の版でも互換性を保つ。 (pyfltr: allow-comment)
-pub const APPLY_UPDATE_ARG: &str = "--apply-update";
+mod launch;
+pub use launch::APPLY_UPDATE_ARG;
+#[cfg(test)]
+use launch::build_apply_update_args;
+use launch::launch_updater_exe;
 
 const WAIT_EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 const RENAME_RETRY_COUNT: usize = 10;
@@ -118,7 +120,7 @@ pub fn perform_update(info: &UpdateInfo) -> Result<bool> {
 
 fn prepare_update(info: &UpdateInfo, exe_path: &Path, temp_dir: &Path) -> Result<bool> {
     prepare_update_with(info, exe_path, temp_dir, |staged, target, work, extras| {
-        launch_updater_exe(staged, target, work, extras, std::process::id())
+        launch_updater_exe(staged, target, work, extras, std::process::id(), None).map(drop)
     })
 }
 
@@ -220,60 +222,6 @@ fn extract_files_from_zip(zip_path: &Path, temp_dir: &Path) -> Result<ExtractedF
         exe_path,
         extra_files,
     })
-}
-
-fn build_apply_update_args(
-    pid: u32,
-    target_exe: &Path,
-    work_dir: &Path,
-    extra_files: &[PathBuf],
-) -> Vec<OsString> {
-    let mut args = vec![
-        OsString::from("--pid"),
-        OsString::from(pid.to_string()),
-        OsString::from("--target"),
-        target_exe.as_os_str().to_owned(),
-        OsString::from("--work-dir"),
-        work_dir.as_os_str().to_owned(),
-    ];
-    for extra in extra_files {
-        if let Some(name) = extra.file_name() {
-            args.push(OsString::from("--extra"));
-            args.push(name.to_owned());
-        }
-    }
-    args
-}
-
-fn launch_updater_exe(
-    staged_exe: &Path,
-    target_exe: &Path,
-    work_dir: &Path,
-    extra_files: &[PathBuf],
-    pid: u32,
-) -> Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let args = build_apply_update_args(pid, target_exe, work_dir, extra_files);
-    let mut command = std::process::Command::new(staged_exe);
-    command
-        .arg(APPLY_UPDATE_ARG)
-        .args(&args)
-        .current_dir(work_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_BREAKAWAY_FROM_JOB);
-
-    if command.spawn().is_err() {
-        command
-            .creation_flags(0)
-            .spawn()
-            .context("新しい実行ファイルの起動失敗")?;
-    }
-    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1267,6 +1215,8 @@ mod tests {
 
     #[test]
     fn wait_for_process_exit_waits_for_real_child_process() {
+        wait_for_process_exit(std::process::id(), Duration::ZERO)
+            .expect_err("試験プロセスは実行中");
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -1434,98 +1384,6 @@ mod tests {
             assert!(err.next_action.contains(".gv_update_bak"), "{err:?}");
             assert!(err.detail.contains(expected_name), "{err:?}");
         }
-    }
-
-    #[test]
-    fn launch_updater_exe_replaces_target_in_special_folder_after_parent_exits() {
-        use std::os::windows::process::CommandExt as _;
-        use std::process::{Command, Stdio};
-
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-        let current = std::env::current_exe().unwrap();
-        let bin_exe = current
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("ぐらびゅ.exe");
-        if !bin_exe.is_file() {
-            let status = Command::new(env!("CARGO"))
-                .args(["build", "--bin", "ぐらびゅ", "--locked"])
-                .status()
-                .unwrap();
-            assert!(status.success(), "ぐらびゅ.exeのビルド失敗");
-        }
-        assert!(bin_exe.is_file());
-
-        let temp = crate::test_helpers::TempDir::new("launch_updater_real");
-        let root = temp.path();
-        let install = root.join("John (Work) & 100% 📁");
-        let work = root.join("work %TEMP% & (1) 📁");
-        std::fs::create_dir_all(&install).unwrap();
-        std::fs::create_dir_all(&work).unwrap();
-
-        let target = install.join("ぐらびゅ.exe");
-        let staged = work.join("update.exe");
-        let extra_src = work.join("ぐらびゅ.default.toml");
-        let extra_dst = install.join("ぐらびゅ.default.toml");
-
-        std::fs::write(&target, b"OLD_PLACEHOLDER").unwrap();
-        std::fs::copy(&bin_exe, &staged).unwrap();
-        std::fs::write(&extra_src, b"NEW_TOML").unwrap();
-        std::fs::write(&extra_dst, b"OLD_TOML").unwrap();
-
-        let mut parent = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "[Console]::ReadLine()",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let parent_pid = parent.id();
-
-        launch_updater_exe(&staged, &target, &work, &[extra_src], parent_pid).unwrap();
-
-        wait_for_process_exit(parent_pid, Duration::ZERO).expect_err("親は入力待ち");
-        assert!(parent.try_wait().unwrap().is_none());
-        let before_exit = std::fs::read(&target).unwrap() == b"OLD_PLACEHOLDER";
-        assert!(parent.wait().unwrap().success());
-        let expected_exe = std::fs::read(&staged).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        while std::time::Instant::now() < deadline {
-            if std::fs::read(&target).ok().as_deref() == Some(expected_exe.as_slice())
-                && std::fs::read(&extra_dst).ok().as_deref() == Some(b"NEW_TOML".as_slice())
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-
-        let dir_name = root.file_name().unwrap().to_os_string();
-        let _ = Command::new("powershell")
-            .env("GV_TEST_DIR_NAME", &dir_name)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-Process | Where-Object { $_.Path -and $_.Path.Contains($env:GV_TEST_DIR_NAME) } | Stop-Process -Force",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        assert!(before_exit, "親プロセスの終了前に配置先が書き換わった");
-
-        assert_eq!(std::fs::read(&target).unwrap(), expected_exe);
-        assert_eq!(std::fs::read(&extra_dst).unwrap(), b"NEW_TOML");
     }
 }
 

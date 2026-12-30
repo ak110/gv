@@ -4,8 +4,9 @@ user-invocable: false
 description: 自己更新の実行ファイルの退避・置換・復元・付属ファイル配置とロールバックを有界に試験する。自己更新の処理を変えた時に起動する。
 verifies:
   - src/updater.rs
+  - src/updater/launch.rs
   - src/updater/exhaustive.rs
-verified-digest: 21441c59c554158b424f5a2fee6eeeb66c2dd2f6dcfaf838e1e021ff9e7ac3f2
+verified-digest: b2fa8668ead705f997c3af9ad3d17ae9c32c2d40859dce307522051091d2cd62
 ---
 
 # 自己更新の復旧可能性

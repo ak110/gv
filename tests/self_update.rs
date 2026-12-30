@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "../src/updater/launch.rs"]
+mod launch;
 #[path = "../src/test_desktop_isolation.rs"]
 mod test_desktop_isolation;
 
@@ -99,25 +101,15 @@ fn real_process_apply_update_special_chars_and_parent_wait() {
 
     let stderr_log = root.path().join("apply_stderr.log");
     let stderr_file = std::fs::File::create(&stderr_log).unwrap();
-    let mut updater = Command::new(&staged)
-        .args([
-            "--apply-update",
-            "--no-ui",
-            "--pid",
-            &parent_pid.to_string(),
-            "--target",
-            &target.to_string_lossy(),
-            "--work-dir",
-            &work.to_string_lossy(),
-            "--extra",
-            "ぐらびゅ.default.toml",
-        ])
-        .current_dir(&work)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::from(stderr_file))
-        .spawn()
-        .unwrap();
+    let mut updater = launch::launch_updater_exe(
+        &staged,
+        &target,
+        &work,
+        &[extra_src],
+        parent_pid,
+        Some(stderr_file),
+    )
+    .unwrap();
 
     assert!(parent.try_wait().unwrap().is_none());
     let before_exit = std::fs::read(&target).unwrap() == b"OLD_PLACEHOLDER";
