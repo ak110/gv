@@ -296,9 +296,7 @@ mod tests {
         let dir = TempDir::new("cancel_open_selection");
         let app = open_images(&dir, 1);
         edit(&app);
-        app.with_app(AppWindow::on_paint);
-        app.drag_select((0, 0), (3, 3));
-        let selected = app.borrow().selection.current_rect().unwrap();
+        let selected = select(&app);
         for (action, path) in [
             (Action::OpenFile, dir.join("0.png")),
             (Action::OpenFolder, dir.to_path_buf()),
@@ -313,31 +311,40 @@ mod tests {
         app.destroy();
     }
 
+    fn select(app: &TestApp) -> crate::selection::PixelRect {
+        app.with_app(AppWindow::on_paint);
+        app.drag_select((0, 0), (3, 3));
+        app.borrow().selection.current_rect().unwrap()
+    }
+
     #[test]
     fn selection_follows_the_displayed_image_across_operations() {
         use crate::app::file_ops::PastedImageFiles;
 
         let dir = TempDir::new("edit_remove_selection");
         let app = open_images(&dir, 2);
-        let select = || {
-            app.with_app(AppWindow::on_paint);
-            app.drag_select((0, 0), (3, 3));
-            app.borrow().selection.current_rect().unwrap()
-        };
         let selection = || app.borrow().selection.current_rect();
-        let selected = select();
+        let selected = select(&app);
         with_selected_path(dir.join("missing.png"), || act(&app, Action::OpenFile));
         assert!(app.title().contains("ファイルを開けませんでした"));
         assert_eq!(selection(), Some(selected));
         with_selected_path(dir.join("0.png"), || act(&app, Action::OpenFile));
         assert!(selection().is_none());
 
-        let selected = select();
+        let selected = select(&app);
         act(&app, Action::MarkSet);
         act(&app, Action::NavigateForward);
         assert_eq!(app.borrow().document.file_list().current_index(), Some(1));
         assert_eq!(selection(), Some(selected));
         edit(&app);
+        act(&app, Action::NavigateBack);
+        assert!(!shows_edit(&app));
+        assert!(selection().is_none());
+        select(&app);
+        act(&app, Action::NavigateForward);
+        assert!(shows_edit(&app));
+        assert!(selection().is_none());
+        let selected = select(&app);
         with_selected_path(dir.join("0.png"), || {
             with_test_driver(cancel_test_dialog, || act(&app, Action::OpenFile));
         });
@@ -356,7 +363,7 @@ mod tests {
         assert!(!shows_edit(&app));
         assert!(selection().is_none());
 
-        let selected = select();
+        let selected = select(&app);
         let paste = |path| {
             app.with_app(|state| {
                 state.pasted_images = PastedImageFiles::new(path);
@@ -370,12 +377,12 @@ mod tests {
         assert!(shows_edit(&app));
         assert!(selection().is_none());
 
-        select();
+        select(&app);
         act(&app, Action::RemoveFromList);
         assert!(app.borrow().document.current_image().is_none());
         assert!(selection().is_none());
         with_selected_path(dir.join("0.png"), || act(&app, Action::OpenFile));
-        select();
+        select(&app);
         act(&app, Action::CloseAll);
         assert!(app.borrow().document.current_image().is_none());
         assert!(selection().is_none());
@@ -611,13 +618,14 @@ mod tests {
         let dir = TempDir::new("navigation_failed");
         std::fs::write(dir.join("1.png"), b"invalid png").unwrap();
         let app = open_images(&dir, 1);
+        select(&app);
         act(&app, Action::NavigateForward);
         assert!(app.borrow().document.file_list().files()[1].load_failed);
+        assert!(app.borrow().document.current_image().is_none());
+        assert!(app.borrow().selection.current_rect().is_none());
         act(&app, Action::NavigateFirst);
         edit(&app);
-        app.with_app(AppWindow::on_paint);
-        app.drag_select((0, 0), (3, 3));
-        let selected = app.borrow().selection.current_rect().unwrap();
+        let selected = select(&app);
         app.with_app(|state| state.document.set_edit_memory_limit(0));
         for action in [
             Action::NavigateForward,
@@ -652,9 +660,7 @@ mod tests {
             state.document.set_edit_memory_limit(0);
         });
         edit(&app);
-        app.with_app(AppWindow::on_paint);
-        app.drag_select((0, 0), (3, 3));
-        let selected = app.borrow().selection.current_rect().unwrap();
+        let selected = select(&app);
         with_test_driver(
             |_| panic!("unexpected prompt for repeated source"),
             || act(&app, Action::NavigateForward),
@@ -685,9 +691,7 @@ mod tests {
             assert!(shows_edit(&app));
             assert!(app.borrow().document.has_unsaved_edit());
         }
-        app.with_app(AppWindow::on_paint);
-        app.drag_select((0, 0), (3, 3));
-        let selected = app.borrow().selection.current_rect().unwrap();
+        let selected = select(&app);
         app.with_app(|state| state.slideshow_active = true);
         with_test_driver(cancel_test_dialog, || {
             app.with_app(AppWindow::on_slideshow_timer);
