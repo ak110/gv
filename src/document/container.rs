@@ -9,7 +9,7 @@ use windows::core::PCWSTR;
 
 use crate::archive::ArchiveManager;
 
-use super::types::{ContainerResult, ZipBuffer};
+use super::types::{ContainerResult, ContentError, ZipBuffer};
 
 pub(super) fn process_single_container(
     path: &Path,
@@ -24,7 +24,7 @@ pub(super) fn process_single_container(
             },
             Err(e) => ContainerResult::Error {
                 path: path.to_path_buf(),
-                error: format!("{e:#}"),
+                error: ContentError::new(format!("{e:#}")),
             },
         }
     } else if archive_manager.supports_on_demand(path) {
@@ -36,27 +36,29 @@ pub(super) fn process_single_container(
                 Err(e) => {
                     return ContainerResult::Error {
                         path: path.to_path_buf(),
-                        error: format!("アーカイブ読み込み失敗: {e}"),
+                        error: ContentError::new(format!("アーカイブ読み込み失敗: {e}")),
                     };
                 }
             }
         };
         match archive_manager.list_images_from_buffer(buffer.as_ref(), path) {
-            Ok(contents) => match summarize_failures(&contents.failures) {
-                Some(error) if contents.entries.is_empty() => ContainerResult::Error {
-                    path: path.to_path_buf(),
-                    error,
-                },
-                partial_error => ContainerResult::Zip {
-                    path: path.to_path_buf(),
-                    buffer,
-                    entries: contents.entries,
-                    partial_error,
-                },
-            },
+            Ok(contents) => {
+                match ContentError::from_failures(&contents.failures, contents.write_failed) {
+                    Some(error) if contents.entries.is_empty() => ContainerResult::Error {
+                        path: path.to_path_buf(),
+                        error,
+                    },
+                    partial_error => ContainerResult::Zip {
+                        path: path.to_path_buf(),
+                        buffer,
+                        entries: contents.entries,
+                        partial_error,
+                    },
+                }
+            }
             Err(e) => ContainerResult::Error {
                 path: path.to_path_buf(),
-                error: format!("{e:#}"),
+                error: ContentError::new(format!("{e:#}")),
             },
         }
     } else {
@@ -66,38 +68,31 @@ pub(super) fn process_single_container(
                 Err(e) => {
                     return ContainerResult::Error {
                         path: path.to_path_buf(),
-                        error: format!("一時ディレクトリ作成失敗: {e}"),
+                        error: ContentError::unwritable(format!("一時ディレクトリ作成失敗: {e}")),
                     };
                 }
             };
         let temp_dir = super::types::ExtractedDirectory(temp_dir);
         match archive_manager.extract_images(path, &temp_dir.0) {
-            Ok(contents) => match summarize_failures(&contents.failures) {
-                Some(error) if contents.entries.is_empty() => ContainerResult::Error {
-                    path: path.to_path_buf(),
-                    error,
-                },
-                partial_error => ContainerResult::TempExtracted {
-                    path: path.to_path_buf(),
-                    temp_dir,
-                    entries: contents.entries,
-                    partial_error,
-                },
-            },
+            Ok(contents) => {
+                match ContentError::from_failures(&contents.failures, contents.write_failed) {
+                    Some(error) if contents.entries.is_empty() => ContainerResult::Error {
+                        path: path.to_path_buf(),
+                        error,
+                    },
+                    partial_error => ContainerResult::TempExtracted {
+                        path: path.to_path_buf(),
+                        temp_dir,
+                        entries: contents.entries,
+                        partial_error,
+                    },
+                }
+            }
             Err(e) => ContainerResult::Error {
                 path: path.to_path_buf(),
-                error: format!("{e:#}"),
+                error: ContentError::new(format!("{e:#}")),
             },
         }
-    }
-}
-
-/// 一時フォルダーの空きがない時などは画像の数だけ失敗が並ぶため、タイトルバーには最初の理由と残りの件数を出す。 (pyfltr: allow-comment)
-fn summarize_failures(failures: &[String]) -> Option<String> {
-    match failures {
-        [] => None,
-        [only] => Some(only.clone()),
-        [first, rest @ ..] => Some(format!("{first}（ほか{}件）", rest.len())),
     }
 }
 
@@ -151,6 +146,20 @@ mod tests {
         let (mmap, _file) = map_local_archive(&path).unwrap();
         assert_eq!(&mmap[..], b"zip");
         assert!(OpenOptions::new().write(true).open(&path).is_err());
+    }
+
+    #[test]
+    fn free_space_is_suggested_only_when_writing_failed() {
+        for write_failed in [true, false] {
+            let error = ContentError::from_failures(&["a".into(), "b".into()], write_failed);
+            let result = ContainerResult::Error {
+                path: "a.rar".into(),
+                error: error.unwrap(),
+            };
+            let notice = result.notice().unwrap();
+            assert_eq!(notice.next_action.contains("空き容量"), write_failed);
+            assert_eq!(notice.detail.unwrap(), "a.rar: a（ほか1件）");
+        }
     }
 
     #[test]

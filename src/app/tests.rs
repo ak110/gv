@@ -742,7 +742,7 @@ fn partial_container_failure_shows_next_action() {
     let title = app.title();
     assert!(
         title.contains(
-            "1件のコンテナを開けませんでした。開けたコンテナの画像は表示を続けられます。"
+            "broken.zip: 1件のコンテナを開けませんでした。ファイルの破損やパスワード保護"
         ),
         "{title}"
     );
@@ -753,7 +753,6 @@ fn partial_container_failure_shows_next_action() {
     app.destroy();
 }
 
-/// 最後の画像のデータの途中までしかないRAR。 (pyfltr: allow-comment)
 #[cfg(not(gv_no_rar))]
 fn create_truncated_rar(path: &Path, images: &[(&str, &[u8])]) {
     crate::test_helpers::create_test_rar(path, images);
@@ -766,7 +765,6 @@ fn create_truncated_rar(path: &Path, images: &[(&str, &[u8])]) {
     fs::write(path, &data[..start + last.len() / 2]).unwrap();
 }
 
-/// 最後の画像の見出しだけが壊れたZIP。 (pyfltr: allow-comment)
 fn create_zip_with_broken_header(path: &Path, images: &[(&str, &[u8])]) {
     crate::test_helpers::create_test_zip(path, images);
     let mut data = fs::read(path).unwrap();
@@ -808,9 +806,12 @@ fn damaged_archive_keeps_readable_images_and_reports_the_rest() {
             );
             let title = app.title();
             assert!(
-                title.contains(&format!("{name}: 一部の画像を開けませんでした")),
+                title.contains(&format!(
+                    "{name}: 一部の画像を開けませんでした。ファイルの破損"
+                )),
                 "{title}"
             );
+            assert!(!title.contains("空き容量"), "{title}");
             app.with_app(|state| {
                 state.document.navigate(crate::file_list::Navigation::Last);
             });
@@ -824,11 +825,17 @@ fn damaged_archive_keeps_readable_images_and_reports_the_rest() {
 
         create(&path, &[("1.png", &first)]);
         let app = TestApp::new();
-        let error = app
-            .with_app(|state| state.document.open(&path))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains(name), "{error}");
+        app.with_app(|state| {
+            let result = state.document.open(&path);
+            state.finish_open(result, "", "");
+        });
+        let title = app.title();
+        assert!(
+            title.contains(&format!(
+                "{name}: 1件のコンテナを開けませんでした。ファイルの破損"
+            )),
+            "{title}"
+        );
         app.destroy();
     }
 }

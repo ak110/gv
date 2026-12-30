@@ -48,20 +48,7 @@ impl AppWindow {
                     if state.open_errors.is_empty() {
                         state.other_error = state.message().map(str::to_owned);
                     }
-                    if let Some(group) = state
-                        .open_errors
-                        .iter_mut()
-                        .find(|group| group.summary == notice.summary)
-                    {
-                        group.targets.extend(notice.targets);
-                        if let Some(detail) = notice.detail {
-                            let text = group.detail.get_or_insert_with(String::new);
-                            text.push_str(" / ");
-                            text.push_str(&detail);
-                        }
-                    } else {
-                        state.open_errors.push(notice);
-                    }
+                    state.add_open_error(notice);
                     error_changed = true;
                 }
                 crate::document::DocumentEvent::ImageError(notice) => {

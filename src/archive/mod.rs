@@ -111,11 +111,11 @@ pub fn generic_extensions() -> Vec<&'static str> {
 
 pub type ExtractedEntry = (PathBuf, String, std::time::SystemTime);
 
-/// 読めた画像と、読めなかった理由。途中が壊れたアーカイブでも、読めた画像を残したまま欠けたことを伝える。 (pyfltr: allow-comment)
 #[derive(Debug)]
 pub struct ArchiveContents<T> {
     pub entries: Vec<T>,
     pub failures: Vec<String>,
+    pub write_failed: bool,
 }
 
 impl<T> ArchiveContents<T> {
@@ -123,6 +123,7 @@ impl<T> ArchiveContents<T> {
         Self {
             entries: Vec::new(),
             failures: Vec::new(),
+            write_failed: false,
         }
     }
 }
@@ -138,9 +139,11 @@ impl ArchiveContents<ExtractedEntry> {
         let out_path = resolve_filename(target_dir, extract_filename(&entry_path));
         match std::fs::write(&out_path, data) {
             Ok(()) => self.entries.push((out_path, entry_path, modified)),
-            Err(e) => self
-                .failures
-                .push(format!("一時フォルダーへ書き込めない: {entry_path}: {e}")),
+            Err(e) => {
+                self.write_failed = true;
+                self.failures
+                    .push(format!("一時フォルダへ書き込めない: {entry_path}: {e}"));
+            }
         }
     }
 }
@@ -370,6 +373,7 @@ mod tests {
         );
         assert_eq!(contents.failures.len(), 1);
         assert!(contents.failures[0].contains("a/2.png"));
+        assert!(contents.write_failed);
     }
 
     #[test]

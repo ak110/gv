@@ -3,13 +3,10 @@ mod edits;
 pub(crate) mod types;
 pub(crate) mod utils;
 
-pub use types::{DocumentEvent, ErrorNotice, ZipBuffer};
+pub use types::{DocumentEvent, ErrorNotice, NothingOpened, ZipBuffer};
 
 const DECODE_FAILED_ACTION: &str =
     "ファイルが壊れていないか確認してください。他の画像へ移動すると表示を続けられます";
-const PARTIAL_OPEN_ACTION: &str = "開けたコンテナの画像は表示を続けられます。開けなかったコンテナはファイルの破損やパスワード保護を確認してください";
-const PARTIAL_IMAGES: &str = "一部の画像";
-const PARTIAL_IMAGES_ACTION: &str = "欠けた画像を見るには、ファイルの破損やパスワード保護、一時フォルダーのドライブの空き容量を確認して開き直してください";
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -45,8 +42,7 @@ struct PreparedOpen {
     zip_buffers: HashMap<PathBuf, ZipBuffer>,
     archive_temp_dirs: Vec<types::ExtractedDirectory>,
     container_states: HashMap<PathBuf, ContainerState>,
-    errors: Vec<(PathBuf, String)>,
-    partial_errors: Vec<(PathBuf, String)>,
+    notices: Vec<ErrorNotice>,
     bookmark_errors: Vec<(PathBuf, String)>,
     sort_files: bool,
 }
@@ -58,8 +54,7 @@ impl PreparedOpen {
             zip_buffers: HashMap::new(),
             archive_temp_dirs: Vec::new(),
             container_states: HashMap::new(),
-            errors: Vec::new(),
-            partial_errors: Vec::new(),
+            notices: Vec::new(),
             bookmark_errors: Vec::new(),
             sort_files,
         }
@@ -103,14 +98,9 @@ impl PreparedOpen {
 
     fn integrate_container(&mut self, result: ContainerResult) -> bool {
         let file_entries = Document::build_container_entries(&result);
-        self.partial_errors.extend(result.partial_error());
+        self.notices.extend(result.notice());
         match result {
-            ContainerResult::Error { path, error }
-            | ContainerResult::StartFailed { path, error } => {
-                let detail = format!("{}: {error}", path.display());
-                self.errors.push((path, detail));
-                return false;
-            }
+            ContainerResult::Error { .. } | ContainerResult::StartFailed { .. } => return false,
             ContainerResult::Pdf { path, page_count } => {
                 if page_count == 0 {
                     return false;
@@ -750,7 +740,6 @@ impl Document {
         self.commit_open(
             prepared,
             "画像ファイルが存在しない",
-            "読み込みに失敗",
             |file_list| {
                 if !file_list.set_current_by_path(&path) && file_list.len() > 0 {
                     file_list.navigate(Navigation::To(0));
@@ -767,7 +756,6 @@ impl Document {
         self.commit_open(
             prepared,
             "画像ファイルが存在しない",
-            "読み込みに失敗",
             |file_list| {
                 file_list.navigate(Navigation::To(0));
             },
@@ -813,7 +801,6 @@ impl Document {
         self.commit_open(
             prepared,
             "コンテナ内に画像ファイルが存在しない",
-            "全てのコンテナの読み込みに失敗",
             |file_list| {
                 if file_list.len() > 0 {
                     file_list.navigate(Navigation::To(0));
@@ -936,7 +923,6 @@ impl Document {
         self.commit_open(
             prepared,
             "画像ファイルが存在しない",
-            "読み込みに失敗",
             |file_list| {
                 if let Some(selection) = &selection {
                     selection.select_in(file_list);
@@ -953,23 +939,24 @@ impl Document {
 
     fn commit_open(
         &mut self,
-        prepared: PreparedOpen,
+        mut prepared: PreparedOpen,
         empty_message: &str,
-        all_failed_message: &str,
         select_initial: impl FnOnce(&mut FileList),
     ) -> Result<()> {
-        let openable = prepared.has_openable_image();
-        if !openable {
-            let errors = prepared
-                .errors
-                .iter()
-                .chain(&prepared.bookmark_errors)
-                .map(|(_, detail)| detail.as_str())
-                .collect::<Vec<_>>();
-            if errors.is_empty() {
+        let mut notices = std::mem::take(&mut prepared.notices);
+        let bookmark_errors = std::mem::take(&mut prepared.bookmark_errors);
+        if !bookmark_errors.is_empty() {
+            notices.insert(
+                0,
+                ErrorNotice::new("ブックマーク", "ブックマークの所在と内容を確認してください")
+                    .with_targets(bookmark_errors),
+            );
+        }
+        if !prepared.has_openable_image() {
+            if notices.is_empty() {
                 anyhow::bail!("{empty_message}");
             }
-            anyhow::bail!("{all_failed_message}:\n{}", errors.join("\n"));
+            return Err(NothingOpened(notices).into());
         }
 
         self.reset_document_state();
@@ -988,24 +975,8 @@ impl Document {
         }
         select_initial(&mut self.file_list);
 
-        for (notice, errors) in [
-            (
-                ErrorNotice::new("ブックマーク", "ブックマークの所在と内容を確認してください"),
-                prepared.bookmark_errors,
-            ),
-            (
-                ErrorNotice::new("コンテナ", PARTIAL_OPEN_ACTION),
-                prepared.errors,
-            ),
-            (
-                ErrorNotice::partial(PARTIAL_IMAGES, PARTIAL_IMAGES_ACTION),
-                prepared.partial_errors,
-            ),
-        ] {
-            if !errors.is_empty() {
-                let notice = notice.with_targets(errors);
-                let _ = self.event_sender.send(DocumentEvent::Error(notice));
-            }
+        for notice in notices {
+            let _ = self.event_sender.send(DocumentEvent::Error(notice));
         }
 
         let _ = self.event_sender.send(DocumentEvent::FileListChanged);
@@ -1194,7 +1165,7 @@ impl Document {
                 _ => (NavigationDirection::Forward, false),
             };
 
-            let _ = self.apply_container_result(idx, &container_path, result, direction);
+            self.apply_container_result(idx, &container_path, result, direction);
             applied = true;
             if was_intent {
                 self.pending_navigation_intent = None;
@@ -1253,41 +1224,18 @@ impl Document {
         container_path: &Path,
         result: ContainerResult,
         direction: NavigationDirection,
-    ) -> Result<()> {
+    ) {
+        if let Some(notice) = result.notice() {
+            let _ = self.event_sender.send(DocumentEvent::Error(notice));
+        }
         match result {
-            ContainerResult::Error {
-                ref path,
-                ref error,
-            }
-            | ContainerResult::StartFailed {
-                ref path,
-                ref error,
-            } => {
-                let msg = format!("{}: {error}", path.display());
+            ContainerResult::Error { .. } | ContainerResult::StartFailed { .. } => {
                 self.file_list.remove_at(index);
                 self.container_states
                     .insert(container_path.to_path_buf(), ContainerState::Expanded);
-                let notice = if matches!(result, ContainerResult::StartFailed { .. }) {
-                    ErrorNotice::new(
-                        "展開を開始できなかったコンテナ",
-                        "ぐらびゅを再起動し、該当するコンテナを開き直してください",
-                    )
-                } else {
-                    ErrorNotice::new("コンテナ", PARTIAL_OPEN_ACTION)
-                };
-                let _ = self.event_sender.send(DocumentEvent::Error(
-                    notice.with_targets(vec![(path.clone(), msg.clone())]),
-                ));
-                anyhow::bail!("コンテナ展開失敗: {msg}");
             }
             result => {
                 let entries = Self::build_container_entries(&result);
-                if let Some(error) = result.partial_error() {
-                    let _ = self.event_sender.send(DocumentEvent::Error(
-                        ErrorNotice::partial(PARTIAL_IMAGES, PARTIAL_IMAGES_ACTION)
-                            .with_targets(vec![error]),
-                    ));
-                }
 
                 if !entries.is_empty() {
                     if let ContainerResult::Zip { path, buffer, .. } = result {
@@ -1304,8 +1252,6 @@ impl Document {
                     .expand_container_at(index, entries, direction);
                 self.container_states
                     .insert(container_path.to_path_buf(), ContainerState::Expanded);
-
-                Ok(())
             }
         }
     }
@@ -1964,7 +1910,7 @@ mod tests {
             let _ = release_rx.recv();
             ContainerResult::Error {
                 path: path.to_path_buf(),
-                error: "blocked".into(),
+                error: types::ContentError::new("blocked"),
             }
         }));
 
@@ -2010,7 +1956,7 @@ mod tests {
             let _ = release_rx.recv();
             ContainerResult::Error {
                 path: path.to_path_buf(),
-                error: "blocked".into(),
+                error: types::ContentError::new("blocked"),
             }
         }));
         doc.open(&bm_path).unwrap();
@@ -2154,7 +2100,7 @@ mod tests {
                 let _ = release_rx.recv();
                 ContainerResult::Error {
                     path: path.to_path_buf(),
-                    error: "blocked".into(),
+                    error: types::ContentError::new("blocked"),
                 }
             }));
             if multiple {

@@ -184,7 +184,7 @@ impl AppWindow {
     ) -> bool {
         self.update_selection(super::navigation::ImageChange::Open(&result));
         if let Err(e) = result {
-            self.show_error_title(summary, next_action, Some(&format!("{e:#}")));
+            self.show_open_error(&e, summary, next_action);
             return false;
         }
         self.file_operation_directory.reset();

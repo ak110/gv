@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::archive::ArchiveImageEntry;
 
@@ -37,7 +37,6 @@ pub struct ErrorNotice {
     pub targets: Vec<String>,
     pub next_action: &'static str,
     pub detail: Option<String>,
-    /// 対象そのものは開け、中の一部だけを開けなかった。 (pyfltr: allow-comment)
     pub partial: bool,
 }
 
@@ -87,6 +86,65 @@ impl Drop for ExtractedDirectory {
     }
 }
 
+const CONTENT_ACTION: &str = "ファイルの破損やパスワード保護、読み取り権限を確認してください";
+const WRITE_ACTION: &str =
+    "一時フォルダ（「一時フォルダ」で開ける）の空き容量と書き込み権限を確認し、開き直してください";
+
+pub(super) struct ContentError {
+    detail: String,
+    next_action: &'static str,
+}
+
+impl ContentError {
+    pub(super) fn new(detail: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            next_action: CONTENT_ACTION,
+        }
+    }
+
+    pub(super) fn unwritable(detail: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            next_action: WRITE_ACTION,
+        }
+    }
+
+    /// 一時フォルダの空きがない時などは画像の数だけ失敗が並ぶため、最初の理由と残りの件数にまとめる。 (pyfltr: allow-comment)
+    pub(super) fn from_failures(failures: &[String], write_failed: bool) -> Option<Self> {
+        let detail = match failures {
+            [] => return None,
+            [only] => only.clone(),
+            [first, rest @ ..] => format!("{first}（ほか{}件）", rest.len()),
+        };
+        Some(Self {
+            detail,
+            next_action: if write_failed {
+                WRITE_ACTION
+            } else {
+                CONTENT_ACTION
+            },
+        })
+    }
+}
+
+/// 1つも開けなかった時の、対象ごとの理由。 (pyfltr: allow-comment)
+#[derive(Debug)]
+pub struct NothingOpened(pub Vec<ErrorNotice>);
+
+impl std::fmt::Display for NothingOpened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let details: Vec<_> = self
+            .0
+            .iter()
+            .filter_map(|notice| notice.detail.as_deref())
+            .collect();
+        f.write_str(&details.join(" / "))
+    }
+}
+
+impl std::error::Error for NothingOpened {}
+
 pub(super) enum ContainerResult {
     StartFailed {
         path: PathBuf,
@@ -100,23 +158,42 @@ pub(super) enum ContainerResult {
         path: PathBuf,
         buffer: ZipBuffer,
         entries: Vec<ArchiveImageEntry>,
-        partial_error: Option<String>,
+        partial_error: Option<ContentError>,
     },
     TempExtracted {
         path: PathBuf,
         temp_dir: ExtractedDirectory,
         entries: Vec<crate::archive::ExtractedEntry>,
-        partial_error: Option<String>,
+        partial_error: Option<ContentError>,
     },
     Error {
         path: PathBuf,
-        error: String,
+        error: ContentError,
     },
 }
 
 impl ContainerResult {
-    pub(super) fn partial_error(&self) -> Option<(PathBuf, String)> {
+    pub(super) fn notice(&self) -> Option<ErrorNotice> {
+        let of = |path: &Path, notice: ErrorNotice, detail: &str| {
+            Some(notice.with_targets(vec![(
+                path.to_path_buf(),
+                format!("{}: {detail}", path.display()),
+            )]))
+        };
         match self {
+            Self::StartFailed { path, error } => of(
+                path,
+                ErrorNotice::new(
+                    "展開を開始できなかったコンテナ",
+                    "ぐらびゅを再起動し、該当するコンテナを開き直してください",
+                ),
+                error,
+            ),
+            Self::Error { path, error } => of(
+                path,
+                ErrorNotice::new("コンテナ", error.next_action),
+                &error.detail,
+            ),
             Self::Zip {
                 path,
                 partial_error: Some(error),
@@ -126,7 +203,11 @@ impl ContainerResult {
                 path,
                 partial_error: Some(error),
                 ..
-            } => Some((path.clone(), format!("{}: {error}", path.display()))),
+            } => of(
+                path,
+                ErrorNotice::partial("一部の画像", error.next_action),
+                &error.detail,
+            ),
             _ => None,
         }
     }

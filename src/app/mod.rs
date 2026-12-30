@@ -95,6 +95,21 @@ impl TitleState {
         self.notice = TitleNotice::UserError(message);
     }
 
+    fn add_open_error(&mut self, notice: crate::document::ErrorNotice) {
+        if let Some(group) = self.open_errors.iter_mut().find(|group| {
+            group.summary == notice.summary && group.next_action == notice.next_action
+        }) {
+            group.targets.extend(notice.targets);
+            if let Some(detail) = notice.detail {
+                let text = group.detail.get_or_insert_with(String::new);
+                text.push_str(" / ");
+                text.push_str(&detail);
+            }
+        } else {
+            self.open_errors.push(notice);
+        }
+    }
+
     fn render_error(&mut self, message: String) -> bool {
         if matches!(
             self.notice,
@@ -350,11 +365,7 @@ impl AppWindow {
                     app.document.open(&initial_files[0])
                 };
                 if let Err(e) = result {
-                    app.show_error_title(
-                        "ファイルを開けませんでした",
-                        next_action::OPEN_RETRY,
-                        Some(&format!("{e:#}")),
-                    );
+                    app.show_open_error(&e, "ファイルを開けませんでした", next_action::OPEN_RETRY);
                 }
                 app.process_document_events();
             }
@@ -450,6 +461,19 @@ impl AppWindow {
         self.update_title();
     }
 
+    fn show_open_error(&mut self, error: &anyhow::Error, summary: &str, next_action: &str) {
+        let Some(crate::document::NothingOpened(notices)) = error.downcast_ref() else {
+            self.show_error_title(summary, next_action, Some(&format!("{error:#}")));
+            return;
+        };
+        self.title_state.begin_user_operation();
+        for notice in notices {
+            self.title_state.add_open_error(notice.clone());
+        }
+        self.record_open_errors();
+        self.update_title();
+    }
+
     fn record_open_errors(&mut self) {
         let state = &mut self.title_state;
         let mut summaries = Vec::new();
@@ -462,7 +486,9 @@ impl AppWindow {
             } else {
                 format!("{}{}件（{targets}）", error.summary, error.targets.len())
             });
-            actions.push(error.next_action);
+            if !actions.contains(&error.next_action) {
+                actions.push(error.next_action);
+            }
             if let Some(detail) = &error.detail {
                 details.push(detail.as_str());
             }

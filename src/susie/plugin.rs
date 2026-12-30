@@ -311,7 +311,6 @@ pub type SharedPlugin = Arc<Mutex<SusiePlugin>>;
 
 #[cfg(test)]
 impl SusiePlugin {
-    /// `1.png`・`2.png`・`3.txt`を持ち、`1.png`だけを取り出せるアーカイブのプラグイン。 (pyfltr: allow-comment)
     pub fn with_unreadable_second_image() -> Self {
         use windows::Win32::System::Memory::{LMEM_FIXED, LocalAlloc};
 
