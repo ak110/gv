@@ -17,6 +17,7 @@ use anyhow::{Context as _, Result};
 use crossbeam_channel::{Receiver, Sender};
 
 use crate::archive::ArchiveManager;
+use crate::bookmark::BookmarkData;
 use crate::extension_registry::ExtensionRegistry;
 use crate::file_info::FileSource;
 use crate::file_list::{FileList, Navigation, NavigationDirection, SortOrder};
@@ -58,6 +59,38 @@ impl PreparedOpen {
             bookmark_errors: Vec::new(),
             sort_files,
         }
+    }
+
+    fn add_bookmark(
+        &mut self,
+        data: &BookmarkData,
+        containers: &mut Vec<PathBuf>,
+        folder_containers: &[PathBuf],
+    ) -> bool {
+        let mut has_containers = false;
+        for source in &data.entries {
+            match source {
+                FileSource::File(path) => {
+                    if let Ok(info) = crate::file_info::FileInfo::from_path(path) {
+                        self.files.push(info);
+                    }
+                }
+                FileSource::ArchiveEntry { archive: path, .. }
+                | FileSource::PdfPage { pdf_path: path, .. }
+                | FileSource::PendingContainer {
+                    container_path: path,
+                } => {
+                    has_containers = true;
+                    if !containers.contains(path)
+                        && !folder_containers.contains(path)
+                        && path.exists()
+                    {
+                        containers.push(path.clone());
+                    }
+                }
+            }
+        }
+        has_containers
     }
 
     fn has_openable_image(&self) -> bool {
@@ -134,28 +167,15 @@ impl PreparedOpen {
     }
 }
 
-struct BookmarkSelection {
-    entries: Vec<FileSource>,
-    index: usize,
-    candidates: Vec<FileSource>,
-}
-
-impl BookmarkSelection {
-    fn from_data(data: &crate::bookmark::BookmarkData) -> Self {
-        let candidates = data.entries.iter().skip(data.index).cloned().collect();
-        Self {
-            entries: data.entries.clone(),
-            index: data.index,
-            candidates,
-        }
-    }
-
-    fn has_existing_file_target(&self) -> bool {
-        for source in &self.candidates {
+impl BookmarkData {
+    fn expansion_priority(&self) -> (Vec<PathBuf>, bool) {
+        let mut preferred = Vec::new();
+        for source in self.entries.iter().skip(self.index) {
             match source {
                 FileSource::File(path) => {
                     if path.exists() {
-                        return true;
+                        let skip_sync = preferred.is_empty();
+                        return (preferred, skip_sync);
                     }
                 }
                 FileSource::ArchiveEntry { archive: path, .. }
@@ -163,40 +183,17 @@ impl BookmarkSelection {
                 | FileSource::PendingContainer {
                     container_path: path,
                 } => {
-                    if path.exists() {
-                        return false;
+                    if path.exists() && !preferred.contains(path) {
+                        preferred.push(path.clone());
                     }
                 }
             }
         }
-        false
-    }
-
-    fn preferred_containers(&self) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        for source in &self.candidates {
-            match source {
-                FileSource::File(path) => {
-                    if path.exists() {
-                        break;
-                    }
-                }
-                FileSource::ArchiveEntry { archive: path, .. }
-                | FileSource::PdfPage { pdf_path: path, .. }
-                | FileSource::PendingContainer {
-                    container_path: path,
-                } => {
-                    if path.exists() && !out.contains(path) {
-                        out.push(path.clone());
-                    }
-                }
-            }
-        }
-        out
+        (preferred, false)
     }
 
     fn select_in(&self, file_list: &mut FileList) {
-        let target = self.candidates.iter().find_map(|source| {
+        let target = self.entries.iter().skip(self.index).find_map(|source| {
             let files = file_list.files();
             match source {
                 FileSource::File(_) => {
@@ -631,7 +628,7 @@ pub struct Document {
     expansion: ExpansionJob,
     container_states: HashMap<PathBuf, ContainerState>,
     last_navigation_direction: NavigationDirection,
-    pending_bookmark: Option<BookmarkSelection>,
+    pending_bookmark: Option<BookmarkData>,
     pending_navigation_intent: Option<(PathBuf, NavigationDirection)>,
     ui_notify: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
@@ -882,7 +879,7 @@ impl Document {
             }
         }
 
-        let mut loaded_bookmarks: Vec<crate::bookmark::BookmarkData> = Vec::new();
+        let mut single_selection = None;
         for bm_path in &bookmarks {
             let is_archive = |p: &Path| self.archive_manager.is_archive(p);
             let data = match crate::bookmark::load_bookmark_from_path(bm_path, &is_archive) {
@@ -894,53 +891,47 @@ impl Document {
                     continue;
                 }
             };
-            for source in &data.entries {
-                match source {
-                    FileSource::File(path) => {
-                        if path.exists()
-                            && let Ok(info) = crate::file_info::FileInfo::from_path(path)
-                        {
-                            prepared.files.push(info);
-                        }
-                    }
-                    FileSource::ArchiveEntry { archive: path, .. }
-                    | FileSource::PdfPage { pdf_path: path, .. }
-                    | FileSource::PendingContainer {
-                        container_path: path,
-                    } => {
-                        if path.exists()
-                            && !toplevel_containers.contains(path)
-                            && !folder_containers.contains(path)
-                        {
-                            toplevel_containers.push(path.clone());
-                        }
-                    }
-                }
+            prepared.add_bookmark(&data, &mut toplevel_containers, &folder_containers);
+            if bookmarks.len() == 1 {
+                single_selection = Some(data);
             }
-            loaded_bookmarks.push(data);
         }
 
-        let single_selection = (bookmarks.len() == 1 && loaded_bookmarks.len() == 1)
-            .then(|| BookmarkSelection::from_data(&loaded_bookmarks[0]));
-        let preferred = single_selection
-            .as_ref()
-            .map(BookmarkSelection::preferred_containers)
-            .unwrap_or_default();
-        let skip_sync = single_selection
-            .as_ref()
-            .is_some_and(BookmarkSelection::has_existing_file_target);
-
         sort_paths_natural(&mut toplevel_containers);
-        let mut containers: Vec<PathBuf> = toplevel_containers;
-        containers.extend(folder_containers);
+        toplevel_containers.extend(folder_containers);
+        self.open_with_bookmarks(prepared, &toplevel_containers, single_selection)
+    }
 
-        self.prepare_containers(&containers, &preferred, skip_sync, &mut prepared);
+    pub fn load_bookmark_data(&mut self, data: BookmarkData) -> Result<()> {
+        let mut prepared = PreparedOpen::new(false);
+        let mut containers = Vec::new();
+        let has_containers = prepared.add_bookmark(&data, &mut containers, &[]);
+        if has_containers && containers.is_empty() && prepared.files.is_empty() {
+            anyhow::bail!("ブックマーク内のコンテナが見つからない");
+        }
+        prepared.sort_files = has_containers;
+        self.open_with_bookmarks(prepared, &containers, Some(data))
+    }
+
+    fn open_with_bookmarks(
+        &mut self,
+        mut prepared: PreparedOpen,
+        containers: &[PathBuf],
+        selection: Option<BookmarkData>,
+    ) -> Result<()> {
+        if !containers.is_empty() {
+            let (preferred, skip_sync) = selection
+                .as_ref()
+                .map(BookmarkData::expansion_priority)
+                .unwrap_or_default();
+            self.prepare_containers(containers, &preferred, skip_sync, &mut prepared);
+        }
         self.commit_open(
             prepared,
             "画像ファイルが存在しない",
             "読み込みに失敗",
             |file_list| {
-                if let Some(selection) = &single_selection {
+                if let Some(selection) = &selection {
                     selection.select_in(file_list);
                 } else if file_list.len() > 0 {
                     file_list.navigate(Navigation::To(0));
@@ -948,7 +939,7 @@ impl Document {
             },
         )?;
         if self.pending_navigation_intent.is_some() {
-            self.pending_bookmark = single_selection;
+            self.pending_bookmark = selection;
         }
         Ok(())
     }
@@ -1642,59 +1633,6 @@ impl Document {
 
     pub fn close_all(&mut self) {
         self.reset_document_state();
-    }
-
-    pub fn load_bookmark_data(&mut self, data: crate::bookmark::BookmarkData) -> Result<()> {
-        let selection = BookmarkSelection::from_data(&data);
-        let mut container_paths = Vec::new();
-        let mut has_containers = false;
-        let mut files = Vec::new();
-
-        for source in &data.entries {
-            match source {
-                FileSource::File(path) => {
-                    let Ok(info) = crate::file_info::FileInfo::from_path(path) else {
-                        continue;
-                    };
-                    files.push(info);
-                }
-                FileSource::PdfPage { pdf_path: path, .. }
-                | FileSource::ArchiveEntry { archive: path, .. }
-                | FileSource::PendingContainer {
-                    container_path: path,
-                } => {
-                    has_containers = true;
-                    if !container_paths.contains(path) && path.exists() {
-                        container_paths.push(path.clone());
-                    }
-                }
-            }
-        }
-
-        if has_containers && container_paths.is_empty() && files.is_empty() {
-            anyhow::bail!("ブックマーク内のコンテナが見つからない");
-        }
-
-        let mut prepared = PreparedOpen::new(has_containers);
-        prepared.files = files;
-        if has_containers {
-            let preferred = selection.preferred_containers();
-            let skip_sync = selection.has_existing_file_target();
-            self.prepare_containers(&container_paths, &preferred, skip_sync, &mut prepared);
-        }
-
-        self.commit_open(
-            prepared,
-            "画像ファイルが存在しない",
-            "読み込みに失敗",
-            |file_list| {
-                selection.select_in(file_list);
-            },
-        )?;
-        if self.pending_navigation_intent.is_some() {
-            self.pending_bookmark = Some(selection);
-        }
-        Ok(())
     }
 
     pub fn current_metadata(&self) -> Result<crate::image::ImageMetadata> {
