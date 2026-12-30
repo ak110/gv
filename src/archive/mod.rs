@@ -111,6 +111,40 @@ pub fn generic_extensions() -> Vec<&'static str> {
 
 pub type ExtractedEntry = (PathBuf, String, std::time::SystemTime);
 
+/// 読めた画像と、読めなかった理由。途中が壊れたアーカイブでも、読めた画像を残したまま欠けたことを伝える。 (pyfltr: allow-comment)
+#[derive(Debug)]
+pub struct ArchiveContents<T> {
+    pub entries: Vec<T>,
+    pub failures: Vec<String>,
+}
+
+impl<T> ArchiveContents<T> {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            failures: Vec::new(),
+        }
+    }
+}
+
+impl ArchiveContents<ExtractedEntry> {
+    fn store(
+        &mut self,
+        target_dir: &Path,
+        entry_path: String,
+        data: &[u8],
+        modified: std::time::SystemTime,
+    ) {
+        let out_path = resolve_filename(target_dir, extract_filename(&entry_path));
+        match std::fs::write(&out_path, data) {
+            Ok(()) => self.entries.push((out_path, entry_path, modified)),
+            Err(e) => self
+                .failures
+                .push(format!("一時フォルダーへ書き込めない: {entry_path}: {e}")),
+        }
+    }
+}
+
 pub struct ArchiveImageEntry {
     pub entry_name: String,
     pub file_name: String,
@@ -126,7 +160,7 @@ pub trait ArchiveHandler: Send + Sync {
         &self,
         _archive_path: &Path,
         _target_dir: &Path,
-    ) -> Result<Vec<ExtractedEntry>> {
+    ) -> Result<ArchiveContents<ExtractedEntry>> {
         bail!("一括展開未対応")
     }
 
@@ -134,7 +168,10 @@ pub trait ArchiveHandler: Send + Sync {
         false
     }
 
-    fn list_images_from_buffer(&self, _buffer: &[u8]) -> Result<Vec<ArchiveImageEntry>> {
+    fn list_images_from_buffer(
+        &self,
+        _buffer: &[u8],
+    ) -> Result<ArchiveContents<ArchiveImageEntry>> {
         bail!("オンデマンド列挙未対応")
     }
 
@@ -191,7 +228,7 @@ impl ArchiveManager {
         &self,
         archive_path: &Path,
         target_dir: &Path,
-    ) -> Result<Vec<ExtractedEntry>> {
+    ) -> Result<ArchiveContents<ExtractedEntry>> {
         self.find_handler(archive_path)?
             .extract_images(archive_path, target_dir)
     }
@@ -205,7 +242,7 @@ impl ArchiveManager {
         &self,
         buffer: &[u8],
         archive_path: &Path,
-    ) -> Result<Vec<ArchiveImageEntry>> {
+    ) -> Result<ArchiveContents<ArchiveImageEntry>> {
         self.find_handler(archive_path)?
             .list_images_from_buffer(buffer)
     }
@@ -321,6 +358,21 @@ mod tests {
     }
 
     #[test]
+    fn image_that_cannot_be_written_is_reported() {
+        let dir = crate::test_helpers::TempDir::new("store_failure");
+        let mut contents = ArchiveContents::new();
+        let modified = std::time::SystemTime::UNIX_EPOCH;
+        contents.store(&dir, "a/1.png".into(), b"1", modified);
+        contents.store(&dir.join("missing"), "a/2.png".into(), b"2", modified);
+        assert_eq!(
+            contents.entries,
+            [(dir.join("1.png"), "a/1.png".to_string(), modified)]
+        );
+        assert_eq!(contents.failures.len(), 1);
+        assert!(contents.failures[0].contains("a/2.png"));
+    }
+
+    #[test]
     fn initial_capacity_is_capped() {
         assert_eq!(initial_capacity(10), 10);
         assert_eq!(initial_capacity(u64::MAX), MAX_INITIAL_CAPACITY as usize);
@@ -371,7 +423,10 @@ mod tests {
         let mgr = ArchiveManager::new(Arc::new(ExtensionRegistry::new()));
         let buf = crate::test_helpers::create_test_zip_buffer(&[("a.png", b"png")]);
         for name in ["a.zip", "a.cbz", "a.ZIP"] {
-            let entries = mgr.list_images_from_buffer(&buf, Path::new(name)).unwrap();
+            let entries = mgr
+                .list_images_from_buffer(&buf, Path::new(name))
+                .unwrap()
+                .entries;
             assert_eq!(entries.len(), 1, "{name}");
             assert_eq!(entries[0].file_name, "a.png", "{name}");
         }
@@ -405,10 +460,11 @@ mod tests {
             writer.finish().unwrap();
             v
         };
-        let entries = mgr
+        let contents = mgr
             .list_images_from_buffer(&buf, Path::new("empty.zip"))
             .unwrap();
-        assert!(entries.is_empty());
+        assert!(contents.entries.is_empty());
+        assert!(contents.failures.is_empty());
     }
 
     #[test]

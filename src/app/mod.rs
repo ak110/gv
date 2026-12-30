@@ -456,12 +456,12 @@ impl AppWindow {
         let mut actions = Vec::new();
         let mut details = Vec::new();
         for error in &state.open_errors {
-            summaries.push(format!(
-                "{}{}件（{}）",
-                error.summary,
-                error.targets.len(),
-                error.targets.join("、")
-            ));
+            let targets = error.targets.join("、");
+            summaries.push(if error.partial {
+                format!("{}（{targets}）", error.summary)
+            } else {
+                format!("{}{}件（{targets}）", error.summary, error.targets.len())
+            });
             actions.push(error.next_action);
             if let Some(detail) = &error.detail {
                 details.push(detail.as_str());
@@ -470,8 +470,9 @@ impl AppWindow {
         let summary = if let [only] = state.open_errors.as_slice()
             && only.targets.len() == 1
         {
+            let count = if only.partial { "" } else { "1件の" };
             format!(
-                "{}: 1件の{}を開けませんでした",
+                "{}: {count}{}を開けませんでした",
                 only.targets[0], only.summary
             )
         } else {

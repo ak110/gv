@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use super::{ArchiveHandler, ExtractedEntry, extract_filename, resolve_filename};
+use super::{ArchiveContents, ArchiveHandler, ExtractedEntry};
 use crate::extension_registry::ExtensionRegistry;
 
 pub(super) const EXTENSIONS: &[&str] = &[".rar", ".cbr"];
@@ -27,26 +27,27 @@ impl ArchiveHandler for RarHandler {
         &self,
         archive_path: &Path,
         target_dir: &Path,
-    ) -> Result<Vec<ExtractedEntry>> {
+    ) -> Result<ArchiveContents<ExtractedEntry>> {
         let mut archive = unrar::Archive::new(archive_path)
             .open_for_processing()
             .map_err(|e| anyhow::anyhow!("RARアーカイブを開けない: {e}"))?;
 
-        let mut results = Vec::new();
+        let mut contents = ArchiveContents::new();
 
         loop {
             let cursor = match archive.read_header() {
                 Ok(Some(cursor)) => cursor,
                 Ok(None) => break,
                 Err(e) => {
-                    eprintln!("RARヘッダ読み取り失敗: {e}");
+                    contents
+                        .failures
+                        .push(format!("RARヘッダ読み取り失敗: {e}"));
                     break;
                 }
             };
 
             let entry = cursor.entry();
             let entry_path = entry.filename.to_string_lossy().to_string();
-            let filename = extract_filename(&entry_path);
             let modified = super::dos_modified(entry.file_time);
 
             let should_extract =
@@ -58,14 +59,13 @@ impl ArchiveHandler for RarHandler {
                 match cursor.read() {
                     Ok((data, next)) => {
                         super::check_declared_size(data.len() as u64, &entry_path)?;
-                        let out_path = resolve_filename(target_dir, filename);
-                        if std::fs::write(&out_path, &data).is_ok() {
-                            results.push((out_path, entry_path, modified));
-                        }
+                        contents.store(target_dir, entry_path, &data, modified);
                         archive = next;
                     }
                     Err(e) => {
-                        eprintln!("RARエントリ読み取り失敗: {entry_path}: {e}");
+                        contents
+                            .failures
+                            .push(format!("RARエントリ読み取り失敗: {entry_path}: {e}"));
                         break;
                     }
                 }
@@ -75,14 +75,16 @@ impl ArchiveHandler for RarHandler {
                         archive = next;
                     }
                     Err(e) => {
-                        eprintln!("RARエントリスキップ失敗: {entry_path}: {e}");
+                        contents
+                            .failures
+                            .push(format!("RARエントリスキップ失敗: {entry_path}: {e}"));
                         break;
                     }
                 }
             }
         }
 
-        Ok(results)
+        Ok(contents)
     }
 }
 

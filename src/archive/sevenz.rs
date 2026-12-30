@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 
-use super::{ArchiveHandler, ExtractedEntry, extract_filename, resolve_filename};
+use super::{ArchiveContents, ArchiveHandler, ExtractedEntry, extract_filename, resolve_filename};
 use crate::extension_registry::ExtensionRegistry;
 
 pub(super) const EXTENSIONS: &[&str] = &[".7z"];
@@ -28,11 +28,11 @@ impl ArchiveHandler for SevenZHandler {
         &self,
         archive_path: &Path,
         target_dir: &Path,
-    ) -> Result<Vec<ExtractedEntry>> {
+    ) -> Result<ArchiveContents<ExtractedEntry>> {
         let file = File::open(archive_path)
             .with_context(|| format!("アーカイブを開けない: {}", archive_path.display()))?;
 
-        let mut results: Vec<ExtractedEntry> = Vec::new();
+        let mut contents = ArchiveContents::new();
         let target_dir = target_dir.to_path_buf();
         let registry = Arc::clone(&self.registry);
 
@@ -53,7 +53,7 @@ impl ArchiveHandler for SevenZHandler {
 
                 let out_path = resolve_filename(&target_dir, filename);
                 std::fs::write(&out_path, &data)?;
-                results.push((
+                contents.entries.push((
                     out_path,
                     entry_path,
                     if entry.has_last_modified_date {
@@ -67,7 +67,7 @@ impl ArchiveHandler for SevenZHandler {
             })
             .with_context(|| format!("7zアーカイブ展開失敗: {}", archive_path.display()))?;
 
-        Ok(results)
+        Ok(contents)
     }
 }
 

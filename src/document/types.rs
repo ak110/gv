@@ -37,6 +37,8 @@ pub struct ErrorNotice {
     pub targets: Vec<String>,
     pub next_action: &'static str,
     pub detail: Option<String>,
+    /// 対象そのものは開け、中の一部だけを開けなかった。 (pyfltr: allow-comment)
+    pub partial: bool,
 }
 
 impl ErrorNotice {
@@ -46,6 +48,14 @@ impl ErrorNotice {
             targets: Vec::new(),
             next_action,
             detail: None,
+            partial: false,
+        }
+    }
+
+    pub fn partial(summary: impl Into<String>, next_action: &'static str) -> Self {
+        Self {
+            partial: true,
+            ..Self::new(summary, next_action)
         }
     }
 
@@ -90,16 +100,36 @@ pub(super) enum ContainerResult {
         path: PathBuf,
         buffer: ZipBuffer,
         entries: Vec<ArchiveImageEntry>,
+        partial_error: Option<String>,
     },
     TempExtracted {
         path: PathBuf,
         temp_dir: ExtractedDirectory,
         entries: Vec<crate::archive::ExtractedEntry>,
+        partial_error: Option<String>,
     },
     Error {
         path: PathBuf,
         error: String,
     },
+}
+
+impl ContainerResult {
+    pub(super) fn partial_error(&self) -> Option<(PathBuf, String)> {
+        match self {
+            Self::Zip {
+                path,
+                partial_error: Some(error),
+                ..
+            }
+            | Self::TempExtracted {
+                path,
+                partial_error: Some(error),
+                ..
+            } => Some((path.clone(), format!("{}: {error}", path.display()))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -8,6 +8,8 @@ pub use types::{DocumentEvent, ErrorNotice, ZipBuffer};
 const DECODE_FAILED_ACTION: &str =
     "ファイルが壊れていないか確認してください。他の画像へ移動すると表示を続けられます";
 const PARTIAL_OPEN_ACTION: &str = "開けたコンテナの画像は表示を続けられます。開けなかったコンテナはファイルの破損やパスワード保護を確認してください";
+const PARTIAL_IMAGES: &str = "一部の画像";
+const PARTIAL_IMAGES_ACTION: &str = "欠けた画像を見るには、ファイルの破損やパスワード保護、一時フォルダーのドライブの空き容量を確認して開き直してください";
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -44,6 +46,7 @@ struct PreparedOpen {
     archive_temp_dirs: Vec<types::ExtractedDirectory>,
     container_states: HashMap<PathBuf, ContainerState>,
     errors: Vec<(PathBuf, String)>,
+    partial_errors: Vec<(PathBuf, String)>,
     bookmark_errors: Vec<(PathBuf, String)>,
     sort_files: bool,
 }
@@ -56,6 +59,7 @@ impl PreparedOpen {
             archive_temp_dirs: Vec::new(),
             container_states: HashMap::new(),
             errors: Vec::new(),
+            partial_errors: Vec::new(),
             bookmark_errors: Vec::new(),
             sort_files,
         }
@@ -99,6 +103,7 @@ impl PreparedOpen {
 
     fn integrate_container(&mut self, result: ContainerResult) -> bool {
         let file_entries = Document::build_container_entries(&result);
+        self.partial_errors.extend(result.partial_error());
         match result {
             ContainerResult::Error { path, error }
             | ContainerResult::StartFailed { path, error } => {
@@ -116,6 +121,7 @@ impl PreparedOpen {
                 path,
                 buffer,
                 entries,
+                ..
             } => {
                 if entries.is_empty() {
                     return false;
@@ -127,6 +133,7 @@ impl PreparedOpen {
                 path,
                 temp_dir,
                 entries,
+                ..
             } => {
                 if entries.is_empty() {
                     return false;
@@ -981,16 +988,22 @@ impl Document {
         }
         select_initial(&mut self.file_list);
 
-        for (kind, action, errors) in [
+        for (notice, errors) in [
             (
-                "ブックマーク",
-                "ブックマークの所在と内容を確認してください",
+                ErrorNotice::new("ブックマーク", "ブックマークの所在と内容を確認してください"),
                 prepared.bookmark_errors,
             ),
-            ("コンテナ", PARTIAL_OPEN_ACTION, prepared.errors),
+            (
+                ErrorNotice::new("コンテナ", PARTIAL_OPEN_ACTION),
+                prepared.errors,
+            ),
+            (
+                ErrorNotice::partial(PARTIAL_IMAGES, PARTIAL_IMAGES_ACTION),
+                prepared.partial_errors,
+            ),
         ] {
             if !errors.is_empty() {
-                let notice = ErrorNotice::new(kind, action).with_targets(errors);
+                let notice = notice.with_targets(errors);
                 let _ = self.event_sender.send(DocumentEvent::Error(notice));
             }
         }
@@ -1269,6 +1282,12 @@ impl Document {
             }
             result => {
                 let entries = Self::build_container_entries(&result);
+                if let Some(error) = result.partial_error() {
+                    let _ = self.event_sender.send(DocumentEvent::Error(
+                        ErrorNotice::partial(PARTIAL_IMAGES, PARTIAL_IMAGES_ACTION)
+                            .with_targets(vec![error]),
+                    ));
+                }
 
                 if !entries.is_empty() {
                     if let ContainerResult::Zip { path, buffer, .. } = result {
@@ -3018,6 +3037,7 @@ mod tests {
             path: path.clone(),
             temp_dir: types::ExtractedDirectory(dir.join("extracted")),
             entries: vec![(image, "inside.png".into(), expected)],
+            partial_error: None,
         });
         assert_eq!(extracted[0].modified, expected);
     }
@@ -3042,7 +3062,8 @@ mod tests {
         let manager = ArchiveManager::new(registry);
         let entries = manager
             .list_images_from_buffer(&std::fs::read(&path).unwrap(), &path)
-            .unwrap();
+            .unwrap()
+            .entries;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].modified, expected);
         let (mut doc, _rx) = test_document();

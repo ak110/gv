@@ -310,6 +310,74 @@ impl SusiePlugin {
 pub type SharedPlugin = Arc<Mutex<SusiePlugin>>;
 
 #[cfg(test)]
+impl SusiePlugin {
+    /// `1.png`・`2.png`・`3.txt`を持ち、`1.png`だけを取り出せるアーカイブのプラグイン。 (pyfltr: allow-comment)
+    pub fn with_unreadable_second_image() -> Self {
+        use windows::Win32::System::Memory::{LMEM_FIXED, LocalAlloc};
+
+        fn alloc_copy(bytes: &[u8]) -> isize {
+            // SAFETY: LMEM_FIXEDで確保したハンドルは領域の先頭を指すポインターで、成功時はbytesの長さを持つ。 (pyfltr: allow-comment)
+            // 確保した直後の領域はbytesと重ならず、u8は整列を要しない。 (pyfltr: allow-comment)
+            unsafe {
+                let handle = LocalAlloc(LMEM_FIXED, bytes.len()).unwrap();
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), handle.0.cast::<u8>(), bytes.len());
+                handle.0 as isize
+            }
+        }
+        unsafe extern "system" fn plugin_info(_: i32, _: *mut u8, _: i32) -> i32 {
+            0
+        }
+        unsafe extern "system" fn is_supported(_: *const u8, _: *const u8) -> i32 {
+            1
+        }
+        unsafe extern "system" fn archive_info(
+            _: *const u8,
+            _: isize,
+            _: u32,
+            result: *mut isize,
+        ) -> SusieResult {
+            const FILENAME: usize = std::mem::offset_of!(ArchiveFileInfo, filename);
+            const POSITION: usize = std::mem::offset_of!(ArchiveFileInfo, position);
+            let mut bytes = Vec::new();
+            for (position, name) in ["1.png", "2.png", "3.txt"].iter().enumerate() {
+                let mut entry = [0u8; std::mem::size_of::<ArchiveFileInfo>()];
+                entry[POSITION..POSITION + 8].copy_from_slice(&(position as u64).to_le_bytes());
+                entry[FILENAME..FILENAME + name.len()].copy_from_slice(name.as_bytes());
+                bytes.extend(entry);
+            }
+            // SAFETY: 呼出側のget_archive_infoは、書き込めるisizeへのポインターを渡す。 (pyfltr: allow-comment)
+            unsafe { result.write(alloc_copy(&bytes)) };
+            SUSIE_SUCCESS
+        }
+        unsafe extern "system" fn get_file(
+            _: *const u8,
+            position: isize,
+            result: *mut u8,
+            _: u32,
+            _: isize,
+            _: isize,
+        ) -> SusieResult {
+            if position != 0 {
+                return 4;
+            }
+            // SAFETY: 呼出側のget_file_to_memoryは、書き込めるisizeへのポインターをu8へのポインターとして渡す。 (pyfltr: allow-comment)
+            unsafe { result.cast::<isize>().write_unaligned(alloc_copy(b"image")) };
+            SUSIE_SUCCESS
+        }
+        Self {
+            plugin_type: SusiePluginType::Archive,
+            path: "fake.sph".into(),
+            get_plugin_info: plugin_info,
+            is_supported,
+            get_picture: None,
+            get_archive_info: Some(archive_info),
+            get_file: Some(get_file),
+            _lib: libloading::os::windows::Library::this().unwrap().into(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

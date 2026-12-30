@@ -5,6 +5,7 @@ use crate::render::layout::DisplayMode;
 use crate::shell::file_operations::test_driver::with_selected_path;
 use crate::test_helpers::{TempDir, solid_image, write_png};
 use std::fs;
+use std::path::Path;
 
 #[test]
 fn synchronous_paint_and_size_are_deferred_until_borrow_ends() {
@@ -750,6 +751,86 @@ fn partial_container_failure_shows_next_action() {
     assert!(detail.contains("ZIPバッファの読み取りに失敗"), "{detail}");
 
     app.destroy();
+}
+
+/// 最後の画像のデータの途中までしかないRAR。 (pyfltr: allow-comment)
+#[cfg(not(gv_no_rar))]
+fn create_truncated_rar(path: &Path, images: &[(&str, &[u8])]) {
+    crate::test_helpers::create_test_rar(path, images);
+    let data = fs::read(path).unwrap();
+    let last = images.last().unwrap().1;
+    let start = data
+        .windows(last.len())
+        .rposition(|window| window == last)
+        .unwrap();
+    fs::write(path, &data[..start + last.len() / 2]).unwrap();
+}
+
+/// 最後の画像の見出しだけが壊れたZIP。 (pyfltr: allow-comment)
+fn create_zip_with_broken_header(path: &Path, images: &[(&str, &[u8])]) {
+    crate::test_helpers::create_test_zip(path, images);
+    let mut data = fs::read(path).unwrap();
+    let start = data
+        .windows(4)
+        .rposition(|window| window == b"PK\x03\x04")
+        .unwrap();
+    data[start] = 0;
+    fs::write(path, data).unwrap();
+}
+
+#[test]
+fn damaged_archive_keeps_readable_images_and_reports_the_rest() {
+    type Create = fn(&Path, &[(&str, &[u8])]);
+    let archives = [
+        ("damaged.zip", create_zip_with_broken_header as Create),
+        #[cfg(not(gv_no_rar))]
+        ("damaged.rar", create_truncated_rar as Create),
+    ];
+    let dir = TempDir::new("damaged_archive");
+    let other = dir.join("0.png");
+    write_png(&other, &solid_image(1, 1, [1, 2, 3, 255]));
+    let first = crate::test_helpers::png_bytes([200, 10, 20, 255]);
+    let second = crate::test_helpers::png_bytes([10, 200, 20, 255]);
+    for (name, create) in archives {
+        let path = dir.join(name);
+        create(&path, &[("1.png", &first), ("2.png", &second)]);
+        for paths in [vec![path.clone()], vec![other.clone(), path.clone()]] {
+            let app = TestApp::new();
+            app.with_app(|state| {
+                state.document.open_multiple(&paths).unwrap();
+                state.document.wait_background_expansion_for_test();
+                state.process_document_events();
+            });
+            assert_eq!(
+                app.borrow().document.file_list().len(),
+                paths.len(),
+                "{name}"
+            );
+            let title = app.title();
+            assert!(
+                title.contains(&format!("{name}: 一部の画像を開けませんでした")),
+                "{title}"
+            );
+            app.with_app(|state| {
+                state.document.navigate(crate::file_list::Navigation::Last);
+            });
+            assert_eq!(
+                app.borrow().document.current_image().unwrap().data,
+                [200, 10, 20, 255],
+                "{name}"
+            );
+            app.destroy();
+        }
+
+        create(&path, &[("1.png", &first)]);
+        let app = TestApp::new();
+        let error = app
+            .with_app(|state| state.document.open(&path))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(name), "{error}");
+        app.destroy();
+    }
 }
 
 #[test]

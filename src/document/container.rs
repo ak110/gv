@@ -42,10 +42,17 @@ pub(super) fn process_single_container(
             }
         };
         match archive_manager.list_images_from_buffer(buffer.as_ref(), path) {
-            Ok(entries) => ContainerResult::Zip {
-                path: path.to_path_buf(),
-                buffer,
-                entries,
+            Ok(contents) => match summarize_failures(&contents.failures) {
+                Some(error) if contents.entries.is_empty() => ContainerResult::Error {
+                    path: path.to_path_buf(),
+                    error,
+                },
+                partial_error => ContainerResult::Zip {
+                    path: path.to_path_buf(),
+                    buffer,
+                    entries: contents.entries,
+                    partial_error,
+                },
             },
             Err(e) => ContainerResult::Error {
                 path: path.to_path_buf(),
@@ -63,20 +70,34 @@ pub(super) fn process_single_container(
                     };
                 }
             };
-        match archive_manager.extract_images(path, &temp_dir) {
-            Ok(entries) => ContainerResult::TempExtracted {
-                path: path.to_path_buf(),
-                temp_dir: super::types::ExtractedDirectory(temp_dir),
-                entries,
-            },
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&temp_dir);
-                ContainerResult::Error {
+        let temp_dir = super::types::ExtractedDirectory(temp_dir);
+        match archive_manager.extract_images(path, &temp_dir.0) {
+            Ok(contents) => match summarize_failures(&contents.failures) {
+                Some(error) if contents.entries.is_empty() => ContainerResult::Error {
                     path: path.to_path_buf(),
-                    error: format!("{e:#}"),
-                }
-            }
+                    error,
+                },
+                partial_error => ContainerResult::TempExtracted {
+                    path: path.to_path_buf(),
+                    temp_dir,
+                    entries: contents.entries,
+                    partial_error,
+                },
+            },
+            Err(e) => ContainerResult::Error {
+                path: path.to_path_buf(),
+                error: format!("{e:#}"),
+            },
         }
+    }
+}
+
+/// 一時フォルダーの空きがない時などは画像の数だけ失敗が並ぶため、タイトルバーには最初の理由と残りの件数を出す。 (pyfltr: allow-comment)
+fn summarize_failures(failures: &[String]) -> Option<String> {
+    match failures {
+        [] => None,
+        [only] => Some(only.clone()),
+        [first, rest @ ..] => Some(format!("{first}（ほか{}件）", rest.len())),
     }
 }
 

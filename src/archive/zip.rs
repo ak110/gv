@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 
-use super::{ArchiveHandler, extract_filename, read_entry_limited};
+use super::{ArchiveContents, ArchiveHandler, extract_filename, read_entry_limited};
 use crate::extension_registry::ExtensionRegistry;
 
 pub(super) const EXTENSIONS: &[&str] = &[".zip", ".cbz"];
@@ -24,7 +24,7 @@ impl ZipHandler {
     pub fn list_images_from_buffer(
         buffer: &[u8],
         registry: &ExtensionRegistry,
-    ) -> Result<Vec<super::ArchiveImageEntry>> {
+    ) -> Result<ArchiveContents<super::ArchiveImageEntry>> {
         let cursor = std::io::Cursor::new(buffer);
         let archive = zip::ZipArchive::new(cursor).context("ZIPバッファの読み取りに失敗")?;
         Ok(Self::list_images_from_archive(archive, registry))
@@ -73,7 +73,10 @@ impl ZipHandler {
     }
 
     #[cfg(test)]
-    pub fn list_images(&self, archive_path: &Path) -> Result<Vec<super::ArchiveImageEntry>> {
+    pub fn list_images(
+        &self,
+        archive_path: &Path,
+    ) -> Result<ArchiveContents<super::ArchiveImageEntry>> {
         let file = File::open(archive_path)
             .with_context(|| format!("アーカイブを開けない: {}", archive_path.display()))?;
         let archive = zip::ZipArchive::new(file)
@@ -84,11 +87,23 @@ impl ZipHandler {
     fn list_images_from_archive<R: std::io::Read + std::io::Seek>(
         mut archive: zip::ZipArchive<R>,
         registry: &ExtensionRegistry,
-    ) -> Vec<super::ArchiveImageEntry> {
-        let mut results = Vec::new();
+    ) -> ArchiveContents<super::ArchiveImageEntry> {
+        let mut contents = ArchiveContents::new();
         for i in 0..archive.len() {
-            let Ok(entry) = archive.by_index_raw(i) else {
-                continue;
+            let is_image = archive
+                .name_for_index(i)
+                .and_then(Result::ok)
+                .is_none_or(|name| super::is_image_entry(&name, false, registry));
+            let entry = match archive.by_index_raw(i) {
+                Ok(entry) => entry,
+                Err(e) => {
+                    if is_image {
+                        contents
+                            .failures
+                            .push(format!("エントリの情報を読めない: index={i}: {e}"));
+                    }
+                    continue;
+                }
             };
             let entry_name = decode_zip_entry_name(entry.name_raw());
             let file_size = entry.size();
@@ -96,7 +111,7 @@ impl ZipHandler {
             if !super::is_image_entry(&entry_name, entry.is_dir(), registry) {
                 continue;
             }
-            results.push(super::ArchiveImageEntry {
+            contents.entries.push(super::ArchiveImageEntry {
                 entry_name,
                 file_name: filename,
                 file_size,
@@ -110,7 +125,7 @@ impl ZipHandler {
                     }),
             });
         }
-        results
+        contents
     }
 }
 
@@ -123,7 +138,10 @@ impl ArchiveHandler for ZipHandler {
         true
     }
 
-    fn list_images_from_buffer(&self, buffer: &[u8]) -> Result<Vec<super::ArchiveImageEntry>> {
+    fn list_images_from_buffer(
+        &self,
+        buffer: &[u8],
+    ) -> Result<ArchiveContents<super::ArchiveImageEntry>> {
         Self::list_images_from_buffer(buffer, &self.registry)
     }
 
@@ -201,7 +219,7 @@ mod tests {
 
         let reg = Arc::new(ExtensionRegistry::new());
         let handler = ZipHandler::new(reg);
-        let entries = handler.list_images(&zip_path).unwrap();
+        let entries = handler.list_images(&zip_path).unwrap().entries;
 
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].entry_name, "image1.jpg");
@@ -232,7 +250,9 @@ mod tests {
             ("c.txt", b"text"),
             ("b.png", b"png-data"),
         ]);
-        let entries = ZipHandler::list_images_from_buffer(&buffer, &reg).unwrap();
+        let entries = ZipHandler::list_images_from_buffer(&buffer, &reg)
+            .unwrap()
+            .entries;
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].file_name, "a.jpg");
         assert_eq!(entries[0].entry_index, 0);
@@ -307,7 +327,9 @@ mod tests {
         let buffer = build_cp932_zip(&[(cp932_name, payload)]);
 
         let reg = Arc::new(ExtensionRegistry::new());
-        let entries = ZipHandler::list_images_from_buffer(&buffer, &reg).unwrap();
+        let entries = ZipHandler::list_images_from_buffer(&buffer, &reg)
+            .unwrap()
+            .entries;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].entry_name, "画像.jpg");
         assert_eq!(entries[0].file_name, "画像.jpg");
