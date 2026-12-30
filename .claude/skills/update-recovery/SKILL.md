@@ -6,7 +6,7 @@ verifies:
   - src/updater.rs
   - src/updater/launch.rs
   - src/updater/exhaustive.rs
-verified-digest: b2fa8668ead705f997c3af9ad3d17ae9c32c2d40859dce307522051091d2cd62
+verified-digest: 66fcd154afc8af3c753956b2c8b9901205f17f9313fd89ff2c739d402724a54c
 ---
 
 # 自己更新の復旧可能性

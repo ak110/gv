@@ -75,6 +75,38 @@ impl TraceOps {
         out
     }
 
+    fn apply(&mut self, name: &str, change: impl FnOnce(&mut FsState) -> Result<()>) -> Result<()> {
+        let result = match self.next_outcome(false) {
+            Outcome::Ok => {
+                change(&mut self.state)?;
+                Ok(())
+            }
+            Outcome::Fail | Outcome::PartialFail => Err(anyhow::anyhow!("{name} failed")),
+        };
+        self.record();
+        result
+    }
+
+    fn install(
+        &mut self,
+        name: &str,
+        destination: impl FnOnce(&mut FsState) -> &mut FileContent,
+    ) -> Result<()> {
+        let result = match self.next_outcome(true) {
+            Outcome::Ok => {
+                *destination(&mut self.state) = FileContent::New;
+                Ok(())
+            }
+            Outcome::Fail => Err(anyhow::anyhow!("{name} failed")),
+            Outcome::PartialFail => {
+                *destination(&mut self.state) = FileContent::Partial;
+                Err(anyhow::anyhow!("{name} partial"))
+            }
+        };
+        self.record();
+        result
+    }
+
     fn record(&mut self) {
         self.intermediate_states.push(self.state);
         if !self.state.has_recoverable_exe() {
@@ -102,78 +134,38 @@ impl UpdateOps for TraceOps {
     }
 
     fn backup_target(&mut self) -> Result<()> {
-        match self.next_outcome(false) {
-            Outcome::Ok => {
-                if self.state.target != FileContent::Absent
-                    && self.state.backup == FileContent::Absent
-                {
-                    self.state.backup = self.state.target;
-                    self.state.target = FileContent::Absent;
-                    self.record();
-                    Ok(())
-                } else {
-                    anyhow::bail!("backup_target precondition failed")
-                }
-            }
-            Outcome::Fail | Outcome::PartialFail => {
-                self.record();
-                anyhow::bail!("backup_target failed")
-            }
-        }
+        self.apply("backup_target", |state| {
+            anyhow::ensure!(
+                state.target != FileContent::Absent && state.backup == FileContent::Absent,
+                "backup_target precondition failed"
+            );
+            state.backup = state.target;
+            state.target = FileContent::Absent;
+            Ok(())
+        })
     }
 
     fn install_target(&mut self) -> Result<()> {
-        match self.next_outcome(true) {
-            Outcome::Ok => {
-                self.state.target = FileContent::New;
-                self.record();
-                Ok(())
-            }
-            Outcome::Fail => {
-                self.record();
-                anyhow::bail!("install_target failed")
-            }
-            Outcome::PartialFail => {
-                self.state.target = FileContent::Partial;
-                self.record();
-                anyhow::bail!("install_target partial")
-            }
-        }
+        self.install("install_target", |state| &mut state.target)
     }
 
     fn remove_target(&mut self) -> Result<()> {
-        match self.next_outcome(false) {
-            Outcome::Ok => {
-                self.state.target = FileContent::Absent;
-                self.record();
-                Ok(())
-            }
-            Outcome::Fail | Outcome::PartialFail => {
-                self.record();
-                anyhow::bail!("remove_target failed")
-            }
-        }
+        self.apply("remove_target", |state| {
+            state.target = FileContent::Absent;
+            Ok(())
+        })
     }
 
     fn restore_target(&mut self) -> Result<()> {
-        match self.next_outcome(false) {
-            Outcome::Ok => {
-                if self.state.backup != FileContent::Absent
-                    && self.state.target == FileContent::Absent
-                {
-                    self.state.target = self.state.backup;
-                    self.state.backup = FileContent::Absent;
-                    self.record();
-                    Ok(())
-                } else {
-                    anyhow::bail!("restore_target precondition failed")
-                }
-            }
-            Outcome::Fail | Outcome::PartialFail => {
-                self.record();
-                anyhow::bail!("restore_target failed")
-            }
-        }
+        self.apply("restore_target", |state| {
+            anyhow::ensure!(
+                state.backup != FileContent::Absent && state.target == FileContent::Absent,
+                "restore_target precondition failed"
+            );
+            state.target = state.backup;
+            state.backup = FileContent::Absent;
+            Ok(())
+        })
     }
 
     fn extra_exists(&self, index: usize) -> bool {
@@ -181,66 +173,30 @@ impl UpdateOps for TraceOps {
     }
 
     fn backup_extra(&mut self, index: usize) -> Result<()> {
-        match self.next_outcome(false) {
-            Outcome::Ok => {
-                self.state.extra_backups[index] = self.state.extras[index];
-                self.state.extras[index] = FileContent::Absent;
-                self.record();
-                Ok(())
-            }
-            Outcome::Fail | Outcome::PartialFail => {
-                self.record();
-                anyhow::bail!("backup_extra failed")
-            }
-        }
+        self.apply("backup_extra", |state| {
+            state.extra_backups[index] = state.extras[index];
+            state.extras[index] = FileContent::Absent;
+            Ok(())
+        })
     }
 
     fn install_extra(&mut self, index: usize) -> Result<()> {
-        match self.next_outcome(true) {
-            Outcome::Ok => {
-                self.state.extras[index] = FileContent::New;
-                self.record();
-                Ok(())
-            }
-            Outcome::Fail => {
-                self.record();
-                anyhow::bail!("install_extra failed")
-            }
-            Outcome::PartialFail => {
-                self.state.extras[index] = FileContent::Partial;
-                self.record();
-                anyhow::bail!("install_extra partial")
-            }
-        }
+        self.install("install_extra", |state| &mut state.extras[index])
     }
 
     fn remove_extra(&mut self, index: usize) -> Result<()> {
-        match self.next_outcome(false) {
-            Outcome::Ok => {
-                self.state.extras[index] = FileContent::Absent;
-                self.record();
-                Ok(())
-            }
-            Outcome::Fail | Outcome::PartialFail => {
-                self.record();
-                anyhow::bail!("remove_extra failed")
-            }
-        }
+        self.apply("remove_extra", |state| {
+            state.extras[index] = FileContent::Absent;
+            Ok(())
+        })
     }
 
     fn restore_extra(&mut self, index: usize) -> Result<()> {
-        match self.next_outcome(false) {
-            Outcome::Ok => {
-                self.state.extras[index] = self.state.extra_backups[index];
-                self.state.extra_backups[index] = FileContent::Absent;
-                self.record();
-                Ok(())
-            }
-            Outcome::Fail | Outcome::PartialFail => {
-                self.record();
-                anyhow::bail!("restore_extra failed")
-            }
-        }
+        self.apply("restore_extra", |state| {
+            state.extras[index] = state.extra_backups[index];
+            state.extra_backups[index] = FileContent::Absent;
+            Ok(())
+        })
     }
 
     fn remove_extra_backup(&mut self, index: usize) {
