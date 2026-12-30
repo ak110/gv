@@ -525,124 +525,64 @@ mod tests {
         assert!(sel.current_rect().is_none());
     }
 
-    #[test]
-    fn apply_resize_bottom_right() {
+    fn assert_resize(
+        handle: HandleKind,
+        (dx, dy): (i32, i32),
+        (x, y, width, height): (i32, i32, i32, i32),
+    ) {
         let rect = PixelRect {
             x: 10,
             y: 10,
             width: 50,
             height: 50,
         };
-        let resized = apply_resize(rect, HandleKind::BottomRight, 10, 20);
-        assert_eq!(resized.width, 60);
-        assert_eq!(resized.height, 70);
-        assert_eq!(resized.x, 10);
-        assert_eq!(resized.y, 10);
+        let expected = PixelRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        assert_eq!(apply_resize(rect, handle, dx, dy), expected, "{handle:?}");
     }
 
     #[test]
     fn apply_resize_top_left() {
-        let rect = PixelRect {
-            x: 10,
-            y: 10,
-            width: 50,
-            height: 50,
-        };
-        let resized = apply_resize(rect, HandleKind::TopLeft, 5, 5);
-        assert_eq!(resized.x, 15);
-        assert_eq!(resized.y, 15);
-        assert_eq!(resized.width, 45);
-        assert_eq!(resized.height, 45);
+        assert_resize(HandleKind::TopLeft, (5, 5), (15, 15, 45, 45));
     }
 
     #[test]
     fn apply_resize_top() {
-        let rect = PixelRect {
-            x: 10,
-            y: 10,
-            width: 50,
-            height: 50,
-        };
-        let resized = apply_resize(rect, HandleKind::Top, 0, -5);
-        assert_eq!(resized.x, 10);
-        assert_eq!(resized.y, 5);
-        assert_eq!(resized.width, 50);
-        assert_eq!(resized.height, 55);
+        assert_resize(HandleKind::Top, (0, -5), (10, 5, 50, 55));
     }
 
     #[test]
     fn apply_resize_top_right() {
-        let rect = PixelRect {
-            x: 10,
-            y: 10,
-            width: 50,
-            height: 50,
-        };
-        let resized = apply_resize(rect, HandleKind::TopRight, 10, -5);
-        assert_eq!(resized.x, 10);
-        assert_eq!(resized.y, 5);
-        assert_eq!(resized.width, 60);
-        assert_eq!(resized.height, 55);
+        assert_resize(HandleKind::TopRight, (10, -5), (10, 5, 60, 55));
     }
 
     #[test]
     fn apply_resize_left() {
-        let rect = PixelRect {
-            x: 10,
-            y: 10,
-            width: 50,
-            height: 50,
-        };
-        let resized = apply_resize(rect, HandleKind::Left, -5, 0);
-        assert_eq!(resized.x, 5);
-        assert_eq!(resized.y, 10);
-        assert_eq!(resized.width, 55);
-        assert_eq!(resized.height, 50);
+        assert_resize(HandleKind::Left, (-5, 0), (5, 10, 55, 50));
     }
 
     #[test]
     fn apply_resize_right() {
-        let rect = PixelRect {
-            x: 10,
-            y: 10,
-            width: 50,
-            height: 50,
-        };
-        let resized = apply_resize(rect, HandleKind::Right, 15, 0);
-        assert_eq!(resized.x, 10);
-        assert_eq!(resized.y, 10);
-        assert_eq!(resized.width, 65);
-        assert_eq!(resized.height, 50);
+        assert_resize(HandleKind::Right, (15, 0), (10, 10, 65, 50));
     }
 
     #[test]
     fn apply_resize_bottom_left() {
-        let rect = PixelRect {
-            x: 10,
-            y: 10,
-            width: 50,
-            height: 50,
-        };
-        let resized = apply_resize(rect, HandleKind::BottomLeft, -5, 10);
-        assert_eq!(resized.x, 5);
-        assert_eq!(resized.y, 10);
-        assert_eq!(resized.width, 55);
-        assert_eq!(resized.height, 60);
+        assert_resize(HandleKind::BottomLeft, (-5, 10), (5, 10, 55, 60));
     }
 
     #[test]
     fn apply_resize_bottom() {
-        let rect = PixelRect {
-            x: 10,
-            y: 10,
-            width: 50,
-            height: 50,
-        };
-        let resized = apply_resize(rect, HandleKind::Bottom, 0, 10);
-        assert_eq!(resized.x, 10);
-        assert_eq!(resized.y, 10);
-        assert_eq!(resized.width, 50);
-        assert_eq!(resized.height, 60);
+        assert_resize(HandleKind::Bottom, (0, 10), (10, 10, 50, 60));
+    }
+
+    #[test]
+    fn apply_resize_bottom_right() {
+        assert_resize(HandleKind::BottomRight, (10, 20), (10, 10, 60, 70));
     }
 
     #[test]
