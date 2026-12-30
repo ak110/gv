@@ -128,7 +128,6 @@ impl ContentError {
     }
 }
 
-/// 1つも開けなかった時の、対象ごとの理由。 (pyfltr: allow-comment)
 #[derive(Debug)]
 pub struct NothingOpened(pub Vec<ErrorNotice>);
 

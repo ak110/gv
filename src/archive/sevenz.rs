@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 
-use super::{ArchiveContents, ArchiveHandler, ExtractedEntry, extract_filename, resolve_filename};
+use super::{ArchiveContents, ArchiveHandler, ExtractedEntry};
 use crate::extension_registry::ExtensionRegistry;
 
 pub(super) const EXTENSIONS: &[&str] = &[".7z"];
@@ -33,7 +33,6 @@ impl ArchiveHandler for SevenZHandler {
             .with_context(|| format!("アーカイブを開けない: {}", archive_path.display()))?;
 
         let mut contents = ArchiveContents::new();
-        let target_dir = target_dir.to_path_buf();
         let registry = Arc::clone(&self.registry);
 
         let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
@@ -42,7 +41,6 @@ impl ArchiveHandler for SevenZHandler {
         reader
             .for_each_entries(|entry, data_reader| {
                 let entry_path = entry.name().to_string();
-                let filename = extract_filename(&entry_path);
 
                 if !super::is_image_entry(&entry_path, entry.is_directory(), &registry) {
                     return Ok(true);
@@ -51,17 +49,12 @@ impl ArchiveHandler for SevenZHandler {
                 let data = super::read_entry_limited(data_reader, entry.size(), &entry_path)
                     .map_err(|e| sevenz_rust2::Error::Other(format!("{e:#}").into()))?;
 
-                let out_path = resolve_filename(&target_dir, filename);
-                std::fs::write(&out_path, &data)?;
-                contents.entries.push((
-                    out_path,
-                    entry_path,
-                    if entry.has_last_modified_date {
-                        entry.last_modified_date().into()
-                    } else {
-                        std::time::SystemTime::UNIX_EPOCH
-                    },
-                ));
+                let modified = if entry.has_last_modified_date {
+                    entry.last_modified_date().into()
+                } else {
+                    std::time::SystemTime::UNIX_EPOCH
+                };
+                contents.store(target_dir, entry_path, &data, modified);
 
                 Ok(true)
             })
@@ -74,6 +67,21 @@ impl ArchiveHandler for SevenZHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_failure_is_distinguished_from_a_broken_7z() {
+        let handler = SevenZHandler::new(Arc::new(ExtensionRegistry::new()));
+        let dir = crate::test_helpers::TempDir::new("7z_write_failure");
+        let path = dir.join("images.7z");
+        crate::test_helpers::create_test_7z(&path, &[("1.png", b"1"), ("2.png", b"2")]);
+        let contents = handler.extract_images(&path, &dir.join("missing")).unwrap();
+        assert!(contents.entries.is_empty() && contents.write_failed);
+        assert_eq!(contents.failures.len(), 2);
+
+        let data = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &data[..data.len() / 2]).unwrap();
+        assert!(handler.extract_images(&path, &dir).is_err());
+    }
 
     #[test]
     fn nonexistent_7z_returns_error() {
