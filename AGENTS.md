@@ -29,7 +29,7 @@ agent-basicsの導入は[初回セットアップ](docs/development/development.
   - `unsafe`を含むファイルでもブロックの追加・変更がなければ通常どおりレビューする
   - SAFETYコメントの粒度は[unsafe-reviewerの定義](.claude/agents/unsafe-reviewer.md)に従う
 - 画像の範囲抽出・反転・回転・拡縮の対象コードを変更したら、画素と寸法の境界を検証するため`image-transform-boundaries`を起動する
-- 公開済みの配布版を実際に操作して確かめる時は、ユーザーへ操作を頼む前に`verify`を起動する
+- 公開済みの配布版か取り込み前のビルドを実際に操作して確かめる時は、ユーザーへ操作を頼む前に`verify`を起動する
 - 自己更新の処理を変更したら、更新中断時の復旧を検証するため`update-recovery`を起動する
 
 プロジェクトスキルの本文は`.claude/skills/<スキル名>/SKILL.md`にある。

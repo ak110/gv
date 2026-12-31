@@ -1,7 +1,7 @@
 ---
 name: verify
 user-invocable: false
-description: 公開済みの配布版をWindows CIで起動し、マウス・キー・メニュー・保存ダイアログ・クリップボードで操作して、画面と保存結果の証拠を取る。リリース後の動作確認や、画面・ウィンドウ・表示スケール・クリップボードなど単体試験の外の挙動を確かめる時に起動する。
+description: 公開済みの配布版か取り込み前のビルドをWindows CIで起動し、マウス・キー・メニュー・保存ダイアログ・クリップボードで操作して、画面と保存結果の証拠を取る。リリース後の動作確認や、取り込み前の変更の画面・ウィンドウ・表示スケール・クリップボードなど単体試験の外の挙動を確かめる時に起動する。
 ---
 
 # 配布版の操作による確認
@@ -43,6 +43,53 @@ git push --force-with-lease=refs/heads/<ブランチ>:<前回のOID> origin <新
 `operate.py`は操作の前に、`ぐらびゅ.exe --help`が表示するバージョンが指定と一致することと、設定ファイルがないことを確かめて記録する。
 ぐらびゅは設定・キー設定・ブックマークを実行ファイルと同じフォルダーに置く（`src/paths.rs`）ため、いつも初期設定で始まる。
 同じプッシュで`CI`ワークフローも動くが、配布版の確認の合否には使わない。
+
+## 取り込み前のビルドの確認
+
+`verify.yaml`は配布版だけを扱う。
+取り込み前の変更は、使い捨てのワークフローを一時ブランチ`ci/gv-<WI番号>-<作業を表す名前>`だけに置き、そのブランチへのプッシュで動かして確かめる。
+`verify/`で始まるブランチ名は、配布版の確認が動くため使わない。
+
+`CI`が`master`で保存したビルドキャッシュを読むと、依存するクレートをコンパイルし直さずに済む。
+次の手順をジョブ（`windows-latest`）の先頭に置き、`<SHA>`は`.github/workflows/ci.yaml`の同じactionの指定に合わせる。
+
+```yaml
+- uses: actions/checkout@<SHA>
+  with:
+    fetch-depth: 0
+- uses: jdx/mise-action@<SHA>
+  with:
+    install_args: uv rust
+    cache: false
+- uses: Swatinem/rust-cache@<SHA>
+  with:
+    shared-key: test # CIのジョブ名。同じキーのキャッシュを読む
+    save-if: "false" # 保存すると、CIのキャッシュを容量の上限で押し出す
+- shell: bash
+  run: |
+    set -euo pipefail
+    build() {
+      mise exec -- cargo build --locked
+      mkdir -p "run/$1"
+      cp target/debug/ぐらびゅ.exe "run/$1/"
+    }
+    build after
+    # 変更の前後を比べる時だけ、次の3行を足す
+    git checkout <変更前のOID> -- src
+    build before
+    git checkout HEAD -- src
+```
+
+- キャッシュが当たるのは、CIと同じリポジトリ直下の`target`へのデバッグビルドである。
+  別のフォルダーへチェックアウトするか`--release`を付けると、依存するクレートからコンパイルし直す。
+- 前後の版は同じ`target`で続けてビルドし、依存するクレートを共用する。
+  `src`の外（`Cargo.toml`や`build.rs`など）も変えた時は、それも変更前へ戻す対象に足す。
+- ログの`Restored from cache key "v0-rust-test-…"`で、キャッシュが当たったことを確かめる。
+  当たれば`cargo build`は1つの版につき1分以内に終わる。
+
+操作には`scripts/operate.py`の`Gv`や`press`などを読み込んで使う。
+同スクリプトの一覧をそのまま動かす時は、実行ファイルだけを置いた空のフォルダーを`--app`に、`Cargo.toml`のバージョンに`v`を付けたものを`--tag`に渡す。
+証拠の取り出し、報告、一時ブランチの削除は、配布版と同じ手順で行う。
 
 ## 操作
 
