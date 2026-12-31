@@ -1189,7 +1189,7 @@ impl Document {
             } else {
                 self.schedule_prefetch();
             }
-            let _ = self.event_sender.send(DocumentEvent::FileListChanged);
+            let _ = self.event_sender.send(DocumentEvent::ContainersExpanded);
             self.send_navigation_changed();
         }
     }
@@ -1254,6 +1254,18 @@ impl Document {
                     .insert(container_path.to_path_buf(), ContainerState::Expanded);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_background_expansion_for_test(
+        &mut self,
+        before: impl Fn(&Path) + Send + Sync + 'static,
+    ) {
+        let expand = self.make_expand_fn();
+        self.test_expander = Some(Arc::new(move |path: &Path| {
+            before(path);
+            expand(path)
+        }));
     }
 
     #[cfg(test)]

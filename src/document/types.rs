@@ -25,6 +25,7 @@ impl AsRef<[u8]> for ZipBuffer {
 pub enum DocumentEvent {
     ImageReady,
     FileListChanged,
+    ContainersExpanded,
     NavigationChanged { index: usize },
     UnsavedEditsChanged,
     Error(ErrorNotice),

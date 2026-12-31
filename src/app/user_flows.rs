@@ -149,6 +149,79 @@ fn broken_neighbor_reports_only_while_selected() {
 }
 
 #[test]
+fn slideshow_waits_for_containers_and_stops_on_list_edits() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::KillTimer;
+
+    let dir = TempDir::new("slideshow_containers");
+    let archives = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
+    let images: Vec<_> = (1..=4).map(|n| png_bytes([n, 0, 0, 255])).collect();
+    create_test_zip(&archives[0], &[("1.png", &images[0])]);
+    create_test_zip(
+        &archives[1],
+        &[("2.png", &images[1]), ("3.png", &images[2])],
+    );
+    create_test_zip(&archives[2], &[("4.png", &images[3])]);
+
+    let app = TestApp::new();
+    let (release_b, b) = crossbeam_channel::bounded::<()>(1);
+    let (release_c, c) = crossbeam_channel::bounded::<()>(1);
+    app.with_app(|state| {
+        state
+            .document
+            .before_background_expansion_for_test(move |path| {
+                let gate = if path.ends_with("b.zip") { &b } else { &c };
+                let _ = gate.recv_timeout(Duration::from_secs(30));
+            });
+        state.document.open_multiple(&archives).unwrap();
+    });
+    app.with_app(AppWindow::process_document_events);
+    let shown = || {
+        let state = app.borrow();
+        state.document.current_image().map(|image| image.data[0])
+    };
+    let process_until = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < deadline, "expansion timed out");
+            app.with_app(AppWindow::process_document_events);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let cancel_timer =
+        || unsafe { KillTimer(Some(app.hwnd()), slideshow::TIMER_ID_SLIDESHOW).unwrap() };
+
+    app.with_app(AppWindow::start_slideshow);
+    assert_eq!(shown(), Some(1));
+    release_b.send(()).unwrap();
+    process_until(&|| listed(&app).len() == 4);
+    assert!(app.borrow().slideshow_active);
+    for expected in [Some(2), Some(3), None, None] {
+        app.with_app(AppWindow::on_slideshow_timer);
+        assert_eq!(shown(), expected);
+        assert!(app.borrow().slideshow_active);
+    }
+
+    // 止めたタイマーが再び動くことで、画像が出た時点からの数え直しを確かめる。 (pyfltr: allow-comment)
+    cancel_timer();
+    release_c.send(()).unwrap();
+    process_until(&|| shown().is_some());
+    assert_eq!(shown(), Some(4));
+    assert!(app.borrow().slideshow_active);
+    cancel_timer();
+
+    app.with_app(|state| state.document.remove_current_from_list());
+    app.with_app(AppWindow::process_document_events);
+    assert!(!app.borrow().slideshow_active);
+    app.with_app(AppWindow::start_slideshow);
+    assert!(app.borrow().slideshow_active);
+    app.with_app(|state| state.document.open(&archives[0]).unwrap());
+    app.with_app(AppWindow::process_document_events);
+    assert!(!app.borrow().slideshow_active);
+    app.destroy();
+}
+
+#[test]
 fn config_files_next_to_executable_change_order_and_keys() {
     const NAME: &str = "app::user_flows::config_files_next_to_executable_change_order_and_keys";
     let installed = TempDir::new("installed");

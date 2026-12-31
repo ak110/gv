@@ -16,6 +16,7 @@ impl AppWindow {
     pub(crate) fn process_document_events(&mut self) {
         self.document.process_prefetch_responses();
 
+        let slideshow_waited = self.slideshow_waits_for_container();
         self.document.process_expand_results();
 
         let mut error_changed = false;
@@ -38,6 +39,9 @@ impl AppWindow {
                 }
                 crate::document::DocumentEvent::FileListChanged => {
                     self.stop_slideshow();
+                    file_list_changed = true;
+                }
+                crate::document::DocumentEvent::ContainersExpanded => {
                     file_list_changed = true;
                 }
                 crate::document::DocumentEvent::UnsavedEditsChanged => {
@@ -72,6 +76,9 @@ impl AppWindow {
             }
         }
 
+        if slideshow_waited && self.slideshow_active && !self.slideshow_waits_for_container() {
+            self.arm_slideshow_timer();
+        }
         if error_changed && !self.title_state.open_errors.is_empty() {
             self.record_open_errors();
         }
