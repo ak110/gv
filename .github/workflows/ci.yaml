@@ -27,6 +27,13 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
+    # 順に動かすとcargo-testとほかの検査の時間が足し合わさるため、別のジョブで同時に動かす。
+    # 1つのジョブの中で同時に動かす案は、待ちが約10秒しか違わず（2027-01-01の計測）、targetの分離と終了待ちの処理が増えるため採らない。
+    strategy:
+      # 片方が失敗しても、もう片方の結果を最後まで得る。
+      fail-fast: false
+      matrix:
+        part: [test, lint]
     env:
       # mise等がGitHub APIを呼び出す際のレート制限（403）回避。
       GITHUB_TOKEN: ${{ github.token }}
@@ -36,6 +43,9 @@ jobs:
           # 変更範囲の判定でプッシュ前のコミットとの差分を取る。
           fetch-depth: 0
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          # 両方のジョブが同じキーで保存しないよう、片方だけが保存する。
+          cache_save: ${{ matrix.part == 'lint' }}
       # 基点のプッシュでCIに合格し、Rustが読み込まない文書だけが変わった時に限り、ビルドと試験を省く。
       - name: 変更範囲の判定
         id: scope
@@ -51,19 +61,28 @@ jobs:
       # mise-action 経由でインストールされ、pyfltr が `mise exec -- cargo-deny` で実行する。
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.scope.outputs.scope == 'full'
-      - run: mise run setup-ci
+        with:
+          # ビルドの成果物がジョブごとに違うため、キーを分ける。
+          # `test`は.claude/skills/verify/SKILL.mdの手順も読む。
+          shared-key: ${{ matrix.part }}
+      - if: matrix.part == 'lint'
+        run: mise run setup-ci
       - name: アドバイザリDB の CRLF 変換を防止
+        if: matrix.part == 'lint'
         run: git config --global core.autocrlf false
       # pyfltrの推奨ガイドから意図して外れる指定。グローバルuv設定の`exclude-newer`があっても
       # 公開直後のpyfltrを使うため、コマンドラインで配布名のpyfltr2だけを公開待機から外す。
-      - shell: bash
+      - name: pyfltrによる検査
+        if: matrix.part == 'lint' || steps.scope.outputs.scope == 'full'
+        shell: bash
         env:
           # 既定の置き場所のC:はD:より書き込みが遅く、uvxのパッケージ展開が長くなる。
           UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+          PART: ${{ matrix.part }}
           SCOPE: ${{ steps.scope.outputs.scope }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          args=()
-          if [ "$SCOPE" = docs ]; then args=(--changed-since="$BASE_SHA"); fi
+          if [ "$PART" = test ]; then args=(--commands=cargo-test); else args=(--disable=cargo-test); fi
+          if [ "$SCOPE" = docs ]; then args+=(--changed-since="$BASE_SHA"); fi
           uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr ci --output-format=github-annotations "${args[@]}"

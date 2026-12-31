@@ -64,7 +64,7 @@ git push --force-with-lease=refs/heads/<ブランチ>:<前回のOID> origin <新
     cache: false
 - uses: Swatinem/rust-cache@<SHA>
   with:
-    shared-key: test # CIのジョブ名。同じキーのキャッシュを読む
+    shared-key: test # CIでcargo-testを動かすジョブが保存するキャッシュのキー
     save-if: "false" # 保存すると、CIのキャッシュを容量の上限で押し出す
 - shell: bash
   run: |
