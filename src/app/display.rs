@@ -10,9 +10,12 @@ impl AppWindow {
             .map(|img| (img.width, img.height))
     }
 
-    pub(super) fn client_size(&self) -> (f32, f32) {
+    fn image_area_size(&self) -> (f32, f32) {
         let (w, h) = window::get_client_size(self.hwnd);
-        (w as f32, h as f32)
+        (
+            w as f32 - self.file_list_panel.panel_width() as f32,
+            h as f32,
+        )
     }
 
     pub(super) fn toggle_always_on_top(&mut self) {
@@ -129,14 +132,14 @@ impl AppWindow {
 
     pub(super) fn action_zoom_out(&mut self) {
         if let Some(image) = self.current_image_size() {
-            let window = self.client_size();
+            let window = self.image_area_size();
             self.update_layout(LayoutChange::ZoomOut { image, window });
         }
     }
 
     pub(super) fn action_zoom_in(&mut self) {
         if let Some(image) = self.current_image_size() {
-            let window = self.client_size();
+            let window = self.image_area_size();
             self.update_layout(LayoutChange::ZoomIn { image, window });
         }
     }

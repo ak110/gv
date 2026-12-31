@@ -371,6 +371,45 @@ fn fullscreen_hides_panel_and_restores_image_origin() {
     app.destroy();
 }
 
+#[test]
+fn zoom_steps_from_the_drawn_size_beside_file_list() {
+    let app = TestApp::new();
+    app.with_app(|state| {
+        state
+            .document
+            .apply_edit(solid_image(4096, 64, [30, 60, 90, 255]));
+    });
+    app.with_app(AppWindow::process_document_events);
+    unsafe {
+        SetWindowPos(
+            app.hwnd(),
+            None,
+            0,
+            0,
+            800,
+            480,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .unwrap();
+    }
+    let drawn_width = || {
+        app.with_app(AppWindow::on_paint);
+        app.borrow().renderer.last_draw_rect().unwrap().width
+    };
+    app.with_app(|state| state.execute_action(Action::ToggleFileList));
+    for (action, factor) in [(Action::ZoomOut, 0.7), (Action::ZoomIn, 1.4)] {
+        app.with_app(|state| state.execute_action(Action::DisplayAutoFit));
+        let before = drawn_width();
+        app.with_app(|state| state.execute_action(action));
+        let after = drawn_width();
+        assert!(
+            (after - before * factor).abs() <= 1.0,
+            "{before} -> {after}, expected factor {factor}"
+        );
+    }
+    app.destroy();
+}
+
 #[derive(Debug, PartialEq)]
 struct ViewState {
     image: Vec<u8>,
