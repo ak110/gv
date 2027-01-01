@@ -371,7 +371,11 @@ impl AppWindow {
                 move |app, (removed, result)| {
                     app.restore_file_operation_focus();
                     app.remove_completed(&removed, None);
-                    app.take_success("マークファイルの削除", next_action::MARKED_DELETE, result);
+                    app.take_success(
+                        "マークしたファイルの削除",
+                        &next_action::marked_delete(),
+                        result,
+                    );
                     app.notify_skipped(skipped, false);
                 },
             );

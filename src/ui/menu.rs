@@ -4,6 +4,7 @@ use crate::action::Action;
 use crate::ui::key_config::KeyConfig;
 
 const WM_COMMAND_BASE: u16 = 0x1000;
+pub(crate) const MARKED_DELETE_LABEL: &str = "マークしたファイルを削除";
 
 pub fn build_menu_bar(keys: &KeyConfig) -> HMENU {
     unsafe {
@@ -41,7 +42,7 @@ pub fn build_menu_bar(keys: &KeyConfig) -> HMENU {
                 Some((Action::NavigateNextMark, "次のマーク画像へ")),
                 None,
                 Some((Action::MarkedRemoveFromList, "マークをリストから削除")),
-                Some((Action::MarkedDelete, "マークを完全に削除")),
+                Some((Action::MarkedDelete, MARKED_DELETE_LABEL)),
                 Some((Action::MarkedMove, "マークを移動")),
                 Some((Action::MarkedCopy, "マークを複製")),
                 Some((Action::MarkedCopyNames, "マークのファイル名をコピー")),
