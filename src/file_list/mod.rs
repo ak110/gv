@@ -398,27 +398,15 @@ impl FileList {
         Some(removed)
     }
 
-    pub fn remove_marked(&mut self) -> Vec<FileInfo> {
+    pub fn remove_marked(&mut self) {
         let current_info = self.current().map(|f| f.source.clone());
-
-        let mut removed = Vec::new();
-        let mut kept = Vec::new();
-        for info in self.files.drain(..) {
-            if info.marked {
-                removed.push(info);
-            } else {
-                kept.push(info);
-            }
-        }
-        self.files = kept;
+        self.files.retain(|info| !info.marked);
 
         if let Some(source) = current_info {
             self.restore_current_position(&source);
         } else {
             self.current_index = if self.files.is_empty() { None } else { Some(0) };
         }
-
-        removed
     }
 
     pub fn files(&self) -> &[FileInfo] {
@@ -668,18 +656,30 @@ mod tests {
     #[test]
     fn remove_marked() {
         let dir = crate::test_helpers::TempDir::new("fl_removemarked");
-        create_test_files(&dir, &["a.png", "b.png", "c.png"]);
+        create_test_files(&dir, &["a.png", "b.png", "c.png", "d.png", "e.png"]);
 
         let mut fl = FileList::new(test_registry());
         fl.populate_from_folder(&dir).unwrap();
-        fl.navigate(Navigation::To(1));
+        fl.navigate(Navigation::To(3));
+        fl.remove_marked();
+        assert_eq!(names(&fl), ["a.png", "b.png", "c.png", "d.png", "e.png"]);
+        assert_eq!(fl.current().unwrap().file_name, "d.png");
+
         fl.mark_at(0);
         fl.mark_at(2);
+        fl.remove_marked();
+        assert_eq!(names(&fl), ["b.png", "d.png", "e.png"]);
+        assert_eq!(fl.current().unwrap().file_name, "d.png");
 
-        let removed = fl.remove_marked();
-        assert_eq!(removed.len(), 2);
-        assert_eq!(fl.len(), 1);
+        fl.mark_at(1);
+        fl.remove_marked();
+        assert_eq!(names(&fl), ["b.png", "e.png"]);
         assert_eq!(fl.current().unwrap().file_name, "b.png");
+
+        fl.invert_all_marks();
+        fl.remove_marked();
+        assert_eq!(fl.len(), 0);
+        assert_eq!(fl.current_index(), None);
     }
 
     #[test]
