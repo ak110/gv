@@ -61,7 +61,10 @@ Git管理外の`.mise.local.toml`へ保存し、`mise run setup`の手順も実�
 Linuxの`mise run test`は、新しい作業ツリーにテスト用の依存のビルド結果をコピーする。
 共有キャッシュは`$XDG_CACHE_HOME/gv/test-deps`（既定は`~/.cache/gv/test-deps`）にある。
 ディスクを空けるには、全作業ツリーの`mise run test`が終わってからこのディレクトリを削除する。
-再利用を確かめるには、同じ依存とツールチェーンで`mise run test`を終えた後、まだ`mise run test`を実行していない別の作業ツリーで`scripts/check_test_deps_linux.sh`を実行する。
+
+再利用を確かめるには、依存とツールチェーンが同じ新しい作業ツリーを2つ用意する。
+どちらにも`target/x86_64-pc-windows-msvc/debug`がない状態から始める。
+1つ目で`mise run test`が成功したら、2つ目で`scripts/check_test_deps_linux.sh`を1回実行する。
 このスクリプトは`mise run test`中に依存のクレートをコンパイルすると失敗する。
 
 ## 開発コマンド
