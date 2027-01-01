@@ -12,8 +12,6 @@ pub(super) const BOOKMARK_SAVE: &str =
     "保存先のフォルダと書き込み権限を確認し、「ブックマーク保存」をもう一度実行してください";
 pub(super) const IMAGE_EXPORT: &str =
     "保存先のフォルダ、空き容量、書き込み権限を確認し、もう一度保存してください";
-pub(super) const FILE_DELETE: &str =
-    "ファイルを開いている他のアプリを閉じ、「ファイルを削除」をもう一度実行してください";
 pub(super) const FILE_MOVE: &str = "移動先のフォルダと書き込み権限、ファイルを開いている他のアプリが無いかを確認し、「ファイルを移動」をもう一度実行してください";
 pub(super) const FILE_COPY: &str = "複製先のフォルダ、空き容量、書き込み権限を確認し、「ファイルを複製」をもう一度実行してください";
 pub(super) const MARKED_COPY: &str =
@@ -43,9 +41,6 @@ pub(super) const PREFETCH_START: &str = "画像の表示は続けられますが
 pub(super) const SKIPPED_COPY: &str =
     "コンテナを表示して展開し、複製する画像をマークし直して「マークを複製」を実行してください";
 
-pub(super) fn marked_delete() -> String {
-    format!(
-        "ファイルを開いている他のアプリを閉じ、「{}」をもう一度実行してください",
-        crate::ui::menu::MARKED_DELETE_LABEL
-    )
+pub(super) fn file_delete(label: &str) -> String {
+    format!("ファイルの場所と名前を確認し、使用中なら閉じてから「{label}」を再実行してください")
 }

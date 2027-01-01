@@ -4,6 +4,7 @@ use crate::action::Action;
 use crate::ui::key_config::KeyConfig;
 
 const WM_COMMAND_BASE: u16 = 0x1000;
+pub(crate) const FILE_DELETE_LABEL: &str = "ファイルを削除";
 pub(crate) const MARKED_DELETE_LABEL: &str = "マークしたファイルを削除";
 
 pub fn build_menu_bar(keys: &KeyConfig) -> HMENU {
@@ -19,7 +20,7 @@ pub fn build_menu_bar(keys: &KeyConfig) -> HMENU {
                 None,
                 Some((Action::CopyFile, "ファイルを複製(&S)")),
                 Some((Action::MoveFile, "ファイルを移動(&R)")),
-                Some((Action::DeleteFile, "ファイルを削除")),
+                Some((Action::DeleteFile, FILE_DELETE_LABEL)),
                 Some((Action::RemoveFromList, "リストから削除")),
                 None,
                 Some((Action::Reload, "再読み込み(&L)")),

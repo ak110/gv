@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result};
 use super::discard::{self, confirm_discard};
 use super::{AppWindow, next_action};
 use crate::image::DecodedImage;
+use crate::ui::menu;
 
 #[derive(Default)]
 pub(super) struct FileOperationDirectory {
@@ -194,7 +195,11 @@ impl AppWindow {
             |app, result| {
                 app.restore_file_operation_focus();
                 if app
-                    .take_success("ファイルの削除", next_action::FILE_DELETE, result)
+                    .take_success(
+                        "ファイルの削除",
+                        &next_action::file_delete(menu::FILE_DELETE_LABEL),
+                        result,
+                    )
                     .is_some()
                 {
                     app.change_image(crate::document::Document::remove_current_from_list);
@@ -373,7 +378,7 @@ impl AppWindow {
                     app.remove_completed(&removed, None);
                     app.take_success(
                         "マークしたファイルの削除",
-                        &next_action::marked_delete(),
+                        &next_action::file_delete(menu::MARKED_DELETE_LABEL),
                         result,
                     );
                     app.notify_skipped(skipped, false);
