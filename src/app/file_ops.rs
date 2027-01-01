@@ -44,6 +44,10 @@ pub(super) struct PastedImageFiles {
 }
 
 impl PastedImageFiles {
+    pub(super) fn is_cleanup_target(&self, path: &Path) -> std::io::Result<bool> {
+        crate::temp_cleanup::is_cleanup_target(&self.dir, path)
+    }
+
     pub(super) fn new(dir: PathBuf) -> Self {
         Self {
             dir,
@@ -653,10 +657,64 @@ mod tests {
         app_a
             .with_app(|state| state.write_current_image(super::super::ExportFormat::Png, &out))
             .unwrap();
-        assert_same_image(&decode_file(&out), &image_a);
 
         app_a.destroy();
         app_b.destroy();
+        assert_same_image(&decode_file(&out), &image_a);
+    }
+
+    #[test]
+    fn pasted_image_exports_survive_window_close_and_startup_cleanup() {
+        use crate::app::ExportFormat;
+        use crate::shell::file_operations::test_driver::with_selected_path;
+
+        for crop in [false, true] {
+            let dir = TempDir::new("paste_export");
+            let app = app_pasting_into(&dir);
+            let original = solid_image(4, 5, [10, 20, 30, 255]);
+            let color = [80, 90, 100, 255];
+            app.with_app(|state| state.open_pasted_image(&original));
+            let source = app.borrow().pasted_images.files[0].clone();
+            app.with_app(|state| {
+                state.document.apply_edit(solid_image(4, 5, color));
+                state.process_document_events();
+                state.on_paint();
+            });
+            let expected = if crop {
+                app.drag_select((0, 1), (2, 3));
+                let rect = app.borrow().selection.current_rect().unwrap();
+                assert!(rect.width < 4 || rect.height < 5);
+                solid_image(rect.width as u32, rect.height as u32, color)
+            } else {
+                solid_image(4, 5, color)
+            };
+            let export = || app.with_app(|state| state.export_image(ExportFormat::Png));
+            let archive = dir.join("gv_archive_123_1");
+            std::fs::create_dir(&archive).unwrap();
+            for target in [
+                source.clone(),
+                dir.join("gv_paste_123_0.png"),
+                archive.join("image.png"),
+            ] {
+                with_selected_path(target, export);
+                assert!(app.borrow().document.has_unsaved_edit());
+                assert_same_image(&decode_file(&source), &original);
+                assert!(!dir.join("gv_paste_123_0.png").exists());
+                assert!(!archive.join("image.png").exists());
+            }
+            let (name, initial) = app.borrow().export_defaults(ExportFormat::Png);
+            assert!(initial.is_none());
+            let out = dir.join(name);
+            with_selected_path(out.clone(), export);
+            assert_eq!(app.borrow().document.has_unsaved_edit(), crop);
+            app.destroy();
+            assert!(!source.exists());
+            let (orphan, file) = crate::temp_cleanup::create_paste_file(&dir).unwrap();
+            drop(file);
+            crate::temp_cleanup::cleanup_in(&dir, 0, |_| false);
+            assert!(!orphan.exists());
+            assert_same_image(&decode_file(&out), &expected);
+        }
     }
 
     #[test]

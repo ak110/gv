@@ -65,7 +65,38 @@ pub fn cleanup_orphaned_temp_dirs() {
     cleanup_in(&std::env::temp_dir(), std::process::id(), is_process_alive);
 }
 
-fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool) {
+pub(crate) fn is_cleanup_target(root: &Path, path: &Path) -> io::Result<bool> {
+    let Some((parent, name)) = path.parent().zip(path.file_name()) else {
+        return Ok(false);
+    };
+    let root = root.canonicalize()?;
+    let parent = parent.canonicalize()?;
+    let Ok(relative) = parent.strip_prefix(root) else {
+        return Ok(false);
+    };
+    if let Some(directory) = relative.iter().next() {
+        return Ok(matches!(
+            directory.to_str().and_then(parse_temp_name),
+            Some((TempPurpose::Archive | TempPurpose::Update, _))
+        ));
+    }
+    let is_paste = |name: &std::ffi::OsStr| {
+        matches!(
+            parse_temp_name(&name.to_string_lossy().to_ascii_lowercase()),
+            Some((TempPurpose::Paste, _))
+        )
+    };
+    if is_paste(name) {
+        return Ok(true);
+    }
+    match path.canonicalize() {
+        Ok(existing) => Ok(existing.file_name().is_some_and(is_paste)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn cleanup_in(root: &Path, my_pid: u32, is_alive: impl Fn(u32) -> bool) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };

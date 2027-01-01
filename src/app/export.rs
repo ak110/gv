@@ -1,18 +1,13 @@
 use super::{AppWindow, next_action};
 use anyhow::{Context as _, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 impl AppWindow {
     pub(super) fn export_image(&mut self, format: ExportFormat) {
         if self.document.current_image().is_none() {
             return;
         }
-        let (default_stem, source_dir) = self.document.current_source().map_or_else(
-            || ("image".to_string(), None),
-            |s| (s.default_save_stem(), s.parent_dir().map(Path::to_path_buf)),
-        );
-        let initial_dir = self.file_operation_directory.initial(source_dir.as_deref());
-        let default_name = format!("{default_stem}.{}", format.extension());
+        let (default_name, initial_dir) = self.export_defaults(format);
 
         let hwnd = self.hwnd;
         self.defer_modal(
@@ -35,6 +30,22 @@ impl AppWindow {
                 else {
                     return;
                 };
+                let check = app.pasted_images.is_cleanup_target(&save_path);
+                let Some(temporary) = app.take_success(
+                    "保存先の確認",
+                    next_action::IMAGE_EXPORT,
+                    check.map(Some).map_err(Into::into),
+                ) else {
+                    return;
+                };
+                if temporary {
+                    app.show_error_title(
+                        "ぐらびゅが削除する一時ファイルには保存できません",
+                        "別のフォルダを選んで保存してください",
+                        None,
+                    );
+                    return;
+                }
                 let result = app.write_current_image(format, &save_path);
                 if let Some(whole) =
                     app.take_success("画像の出力", next_action::IMAGE_EXPORT, result.map(Some))
@@ -48,6 +59,22 @@ impl AppWindow {
                 }
             },
         );
+    }
+
+    pub(super) fn export_defaults(&self, format: ExportFormat) -> (String, Option<PathBuf>) {
+        let source = self.document.current_source().filter(|source| {
+            !source
+                .file_path()
+                .is_some_and(|path| self.pasted_images.is_cleanup_target(path).unwrap_or(true))
+        });
+        let stem = source.map_or_else(
+            || "image".to_string(),
+            super::super::file_info::FileSource::default_save_stem,
+        );
+        let dir = self
+            .file_operation_directory
+            .initial(source.and_then(|s| s.parent_dir()));
+        (format!("{stem}.{}", format.extension()), dir)
     }
 
     /// 選択範囲があればその部分だけを出力し、画像の全体を出力したかを返す。 (pyfltr: allow-comment)
