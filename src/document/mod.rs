@@ -2248,19 +2248,17 @@ mod tests {
         }
 
         fn release(self) {
-            self.release
-                .send_timeout((), std::time::Duration::from_secs(5))
-                .unwrap();
+            self.release.send(()).unwrap();
         }
     }
 
     fn expansion_gate(target: PathBuf) -> (ExpansionGate, impl Fn(&Path)) {
         let (notify, started) = crossbeam_channel::unbounded();
-        let (release, resume) = crossbeam_channel::bounded(0);
+        let (release, resume) = crossbeam_channel::unbounded();
         (ExpansionGate { started, release }, move |path| {
             if path == target {
                 let _ = notify.send(());
-                let _ = resume.recv_timeout(std::time::Duration::from_secs(5));
+                let _ = resume.recv();
             }
         })
     }
@@ -2281,6 +2279,10 @@ mod tests {
 
         for bg_finishes_first in [true, false] {
             let (mut doc, _events) = test_document();
+            let (notify, expanded) = crossbeam_channel::unbounded();
+            doc.ui_notify = Some(Arc::new(move || {
+                let _ = notify.send(());
+            }));
             let (b, pause_b) = expansion_gate(paths[1].clone());
             let (c, pause_c) = expansion_gate(paths[2].clone());
             doc.before_background_expansion_for_test(move |path| {
@@ -2293,13 +2295,12 @@ mod tests {
             doc.navigate(Navigation::To(2));
             c.wait_started();
 
-            if bg_finishes_first {
-                b.release();
-                c.release();
-            } else {
-                c.release();
-                b.release();
-            }
+            let (first, second) = if bg_finishes_first { (b, c) } else { (c, b) };
+            first.release();
+            expanded
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            second.release();
 
             doc.wait_background_expansion_for_test();
             assert_eq!(
