@@ -1,9 +1,9 @@
 use crate::filter;
-use crate::filter_spec::FilterKind;
 use crate::image::DecodedImage;
 use crate::selection::PixelRect;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, strum::EnumDiscriminants)]
+#[strum_discriminants(name(FilterKind))]
 pub enum FilterOperation {
     FlipHorizontal,
     FlipVertical,
@@ -56,7 +56,9 @@ impl PersistentFilter {
     }
 
     pub fn has_operation(&self, kind: FilterKind) -> bool {
-        self.operations.iter().any(|op| op.kind() == kind)
+        self.operations
+            .iter()
+            .any(|op| FilterKind::from(op) == kind)
     }
 
     pub fn add_operation(&mut self, op: FilterOperation) {
@@ -65,7 +67,7 @@ impl PersistentFilter {
 
     pub fn remove_operation_type(&mut self, kind: FilterKind) -> bool {
         let before = self.operations.len();
-        self.operations.retain(|op| op.kind() != kind);
+        self.operations.retain(|op| FilterKind::from(op) != kind);
         self.operations.len() != before
     }
 

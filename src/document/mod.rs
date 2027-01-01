@@ -20,9 +20,8 @@ use crate::bookmark::BookmarkData;
 use crate::extension_registry::ExtensionRegistry;
 use crate::file_info::FileSource;
 use crate::file_list::{FileList, Navigation, NavigationDirection, SortOrder};
-use crate::filter_spec::FilterKind;
 use crate::image::{DecodedImage, DecoderChain};
-use crate::persistent_filter::{FilterOperation, PersistentFilter};
+use crate::persistent_filter::{FilterKind, FilterOperation, PersistentFilter};
 use crate::prefetch::{PrefetchCoordinator, PrefetchEngine};
 
 use self::container::process_single_container;

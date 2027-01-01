@@ -1,4 +1,5 @@
-use crate::filter_spec::{FilterKind, FilterSpec};
+use crate::filter_spec::FilterSpec;
+use crate::persistent_filter::FilterKind;
 
 use super::{AppWindow, next_action};
 
@@ -136,10 +137,7 @@ impl AppWindow {
 }
 
 impl AppWindow {
-    pub(super) fn remove_persistent_filter_if_exists(
-        &mut self,
-        kind: crate::filter_spec::FilterKind,
-    ) -> bool {
+    pub(super) fn remove_persistent_filter_if_exists(&mut self, kind: FilterKind) -> bool {
         if self.document.remove_persistent_filter(kind) {
             self.process_document_events();
             true

@@ -1,32 +1,7 @@
 use crate::action::Action;
 use crate::form_field::{FieldDef, NumberRule};
-use crate::persistent_filter::FilterOperation;
+use crate::persistent_filter::{FilterKind, FilterOperation};
 use anyhow::{Result, bail};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FilterKind {
-    FlipHorizontal,
-    FlipVertical,
-    Rotate180,
-    Rotate90CW,
-    Rotate90CCW,
-    Fill,
-    Levels,
-    Gamma,
-    BrightnessContrast,
-    GrayscaleSimple,
-    GrayscaleStrict,
-    Blur,
-    BlurStrong,
-    Sharpen,
-    SharpenStrong,
-    Mosaic,
-    GaussianBlur,
-    UnsharpMask,
-    MedianFilter,
-    InvertColors,
-    ApplyAlpha,
-}
 
 pub struct ParameterSpec {
     pub label: &'static str,
@@ -351,35 +326,6 @@ impl FilterSpec {
     }
 }
 
-impl FilterOperation {
-    pub fn kind(&self) -> FilterKind {
-        use FilterOperation as O;
-        match self {
-            O::FlipHorizontal => K::FlipHorizontal,
-            O::FlipVertical => K::FlipVertical,
-            O::Rotate180 => K::Rotate180,
-            O::Rotate90CW => K::Rotate90CW,
-            O::Rotate90CCW => K::Rotate90CCW,
-            O::Fill { .. } => K::Fill,
-            O::Levels { .. } => K::Levels,
-            O::Gamma { .. } => K::Gamma,
-            O::BrightnessContrast { .. } => K::BrightnessContrast,
-            O::GrayscaleSimple => K::GrayscaleSimple,
-            O::GrayscaleStrict => K::GrayscaleStrict,
-            O::Blur => K::Blur,
-            O::BlurStrong => K::BlurStrong,
-            O::Sharpen => K::Sharpen,
-            O::SharpenStrong => K::SharpenStrong,
-            O::Mosaic { .. } => K::Mosaic,
-            O::GaussianBlur { .. } => K::GaussianBlur,
-            O::UnsharpMask { .. } => K::UnsharpMask,
-            O::MedianFilter => K::MedianFilter,
-            O::InvertColors => K::InvertColors,
-            O::ApplyAlpha => K::ApplyAlpha,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,12 +367,12 @@ mod tests {
             assert!(!fields[0].rule.accepts(input));
             assert!(gamma.operation(&[input.into()]).is_err());
         }
-        for spec in FILTER_SPECS
-            .iter()
-            .filter(|spec| !spec.parameters.is_empty())
-        {
+        for spec in FILTER_SPECS {
             let defaults: Vec<String> = spec.parameters.iter().map(|p| p.default.into()).collect();
-            assert_eq!(spec.operation(&defaults).unwrap().kind(), spec.kind);
+            assert_eq!(
+                FilterKind::from(spec.operation(&defaults).unwrap()),
+                spec.kind
+            );
             let fields = spec.fields();
             for (index, parameter) in spec.parameters.iter().enumerate() {
                 let (bounds, rejected) = match parameter.rule {
