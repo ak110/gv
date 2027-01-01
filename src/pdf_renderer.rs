@@ -171,7 +171,7 @@ fn render_page_to_rgba(page: &PdfPage, width: u32, height: u32) -> Result<Decode
             b: 1.0,
             a: 1.0,
         },
-        IgnoreHighContrast: false,
+        IgnoreHighContrast: 0,
     };
     unsafe {
         renderer.RenderPageToSurface(

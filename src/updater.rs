@@ -305,12 +305,7 @@ fn wait_for_process_exit(pid: u32, timeout: Duration) -> Result<()> {
                     anyhow::bail!("元のぐらびゅ（PID {pid}）の終了待機が時間切れになりました")
                 }
             }
-            Err(error)
-                if error.code()
-                    == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) =>
-            {
-                Ok(())
-            }
+            Err(error) if error.code() == ERROR_INVALID_PARAMETER.to_hresult() => Ok(()),
             Err(error) => Err(anyhow::Error::from(error)
                 .context(format!("元のぐらびゅ（PID {pid}）の状態確認に失敗しました"))),
         }

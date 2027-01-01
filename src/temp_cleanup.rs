@@ -179,9 +179,7 @@ fn is_process_alive(pid: u32) -> bool {
                 let _ = CloseHandle(handle);
                 true
             }
-            Err(error) => {
-                error.code() != windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0)
-            }
+            Err(error) => error.code() != ERROR_INVALID_PARAMETER.to_hresult(),
         }
     }
 }

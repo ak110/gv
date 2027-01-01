@@ -12,7 +12,7 @@ name = "ぐらびゅ"
 path = "src/main.rs"
 
 [dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Direct2D",
@@ -55,7 +55,7 @@ toml = "1.2"
 anyhow = "1"
 crossbeam-channel = "0.5"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-sevenz-rust2 = { version = "0.27", features = ["bzip2", "zstd", "aes256"] }
+sevenz-rust2 = { version = "0.30", features = ["bzip2", "zstd", "aes256"] }
 libloading = "0.9"
 ureq = "3"
 serde_json = "1"

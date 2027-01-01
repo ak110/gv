@@ -1,4 +1,12 @@
 fn main() {
+    // unrar_sysのcrypt.cppがadvapi32.libのCryptAcquireContextW等を参照するが自身のbuild.rsでリンクしない。 (pyfltr: allow-comment)
+    // 他クレート経由の暗黙リンクに依存せずRAR有効時は明示リンクし、unrar_sys側で対応されたら撤去する。 (pyfltr: allow-comment)
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var_os("CARGO_CFG_GV_NO_RAR").is_none()
+    {
+        println!("cargo:rustc-link-lib=advapi32");
+    }
+
     let mut res = winresource::WindowsResource::new();
     for (id, path) in [
         ("1", "resources/icon1.ico"),

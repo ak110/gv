@@ -42,7 +42,7 @@ jobs:
         with:
           # 変更範囲の判定でプッシュ前のコミットとの差分を取る。
           fetch-depth: 0
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5.9.0
         with:
           # 両方のジョブが同じキーで保存しないよう、片方だけが保存する。
           cache_save: ${{ matrix.part == 'lint' }}

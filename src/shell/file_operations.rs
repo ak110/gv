@@ -34,7 +34,7 @@ pub fn save_new(
 ) -> Result<()> {
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
     use windows::Win32::Storage::FileSystem::MoveFileW;
-    use windows::core::{HRESULT, HSTRING};
+    use windows::core::HSTRING;
 
     let path = paths.next().context("保存先の候補がありません")?;
     let pending = PendingSave::write(&path, write_contents)?;
@@ -46,7 +46,7 @@ pub fn save_new(
             Err(e)
                 if [ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS]
                     .iter()
-                    .any(|code| e.code() == HRESULT::from_win32(code.0)) => {}
+                    .any(|code| e.code() == code.to_hresult()) => {}
             Err(e) => {
                 return Err(e)
                     .with_context(|| format!("保存先を作成できませんでした: {}", path.display()));
