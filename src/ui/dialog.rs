@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFoc
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
-use super::font::{MonospaceFont, UiFont};
+use super::font::OwnedFont;
 use crate::util::to_wide;
 
 const CLASS_NAME: &str = "gv_form_dialog";
@@ -35,27 +35,6 @@ pub(super) type ControlRect = (i32, i32, i32, i32);
 pub(super) enum DialogFont {
     Standard,
     Monospace,
-}
-
-enum OwnedDialogFont {
-    Standard(UiFont),
-    Monospace(MonospaceFont),
-}
-
-impl OwnedDialogFont {
-    fn create(kind: DialogFont, dpi: u32) -> Self {
-        match kind {
-            DialogFont::Standard => Self::Standard(UiFont::for_dpi(dpi)),
-            DialogFont::Monospace => Self::Monospace(MonospaceFont::for_dpi(dpi)),
-        }
-    }
-
-    fn hfont(&self) -> HFONT {
-        match self {
-            Self::Standard(font) => font.hfont(),
-            Self::Monospace(font) => font.hfont(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,7 +272,10 @@ pub(super) fn show_dialog(
     }
     .context("ダイアログの作成に失敗しました")?;
     let window = DialogWindow(hwnd);
-    let font = OwnedDialogFont::create(font_kind, metrics.dpi);
+    let font = match font_kind {
+        DialogFont::Standard => OwnedFont::standard(metrics.dpi),
+        DialogFont::Monospace => OwnedFont::monospace(metrics.dpi),
+    };
     let ctx = DialogContext {
         hwnd,
         metrics,

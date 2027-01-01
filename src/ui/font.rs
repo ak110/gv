@@ -7,20 +7,16 @@ use windows::Win32::UI::WindowsAndMessaging::{NONCLIENTMETRICSW, SPI_GETNONCLIEN
 
 const BASE_MONOSPACE_SIZE: i32 = 16;
 
-pub struct MonospaceFont {
+pub struct OwnedFont {
     hfont: HFONT,
 }
 
-impl MonospaceFont {
-    pub fn for_dpi(dpi: u32) -> Self {
+impl OwnedFont {
+    pub fn monospace(dpi: u32) -> Self {
         let dpi = if dpi == 0 { 96 } else { dpi };
         let size = (BASE_MONOSPACE_SIZE as f32 * dpi as f32 / 96.0)
             .round()
             .max(1.0) as i32;
-        Self::new(size)
-    }
-
-    fn new(size: i32) -> Self {
         let hfont = unsafe {
             CreateFontW(
                 size,
@@ -42,27 +38,7 @@ impl MonospaceFont {
         Self { hfont }
     }
 
-    pub fn hfont(&self) -> HFONT {
-        self.hfont
-    }
-}
-
-impl Drop for MonospaceFont {
-    fn drop(&mut self) {
-        if !self.hfont.is_invalid() {
-            unsafe {
-                let _ = DeleteObject(self.hfont.into());
-            }
-        }
-    }
-}
-
-pub struct UiFont {
-    hfont: HFONT,
-}
-
-impl UiFont {
-    pub fn for_dpi(dpi: u32) -> Self {
+    pub fn standard(dpi: u32) -> Self {
         let dpi = if dpi == 0 { 96 } else { dpi };
         let mut metrics = NONCLIENTMETRICSW {
             cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
@@ -107,7 +83,7 @@ impl UiFont {
     }
 }
 
-impl Drop for UiFont {
+impl Drop for OwnedFont {
     fn drop(&mut self) {
         if !self.hfont.is_invalid() {
             unsafe {

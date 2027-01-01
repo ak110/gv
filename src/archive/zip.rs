@@ -1,6 +1,4 @@
-use std::fs::File;
 use std::io::Read;
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
@@ -57,31 +55,6 @@ impl ZipHandler {
         let size = entry.size();
         let name = entry_label(&entry);
         read_entry_limited(entry, size, &name)
-    }
-
-    pub fn read_entry_at(archive_path: &Path, index: u32) -> Result<Vec<u8>> {
-        let file = File::open(archive_path)
-            .with_context(|| format!("アーカイブを開けない: {}", archive_path.display()))?;
-        let mut archive = zip::ZipArchive::new(file)
-            .with_context(|| format!("ZIP読み取り失敗: {}", archive_path.display()))?;
-        let entry = archive
-            .by_index(index as usize)
-            .with_context(|| format!("エントリが見つからない: index={index}"))?;
-        let size = entry.size();
-        let name = entry_label(&entry);
-        read_entry_limited(entry, size, &name)
-    }
-
-    #[cfg(test)]
-    pub fn list_images(
-        &self,
-        archive_path: &Path,
-    ) -> Result<ArchiveContents<super::ArchiveImageEntry>> {
-        let file = File::open(archive_path)
-            .with_context(|| format!("アーカイブを開けない: {}", archive_path.display()))?;
-        let archive = zip::ZipArchive::new(file)
-            .with_context(|| format!("ZIP読み取り失敗: {}", archive_path.display()))?;
-        Ok(Self::list_images_from_archive(archive, &self.registry))
     }
 
     fn list_images_from_archive<R: std::io::Read + std::io::Seek>(
@@ -145,11 +118,8 @@ impl ArchiveHandler for ZipHandler {
         Self::list_images_from_buffer(buffer, &self.registry)
     }
 
-    fn read_entry_at(&self, path: &Path, buffer: Option<&[u8]>, index: u32) -> Result<Vec<u8>> {
-        match buffer {
-            Some(buffer) => Self::read_entry_from_buffer_at(buffer, index),
-            None => Self::read_entry_at(path, index),
-        }
+    fn read_entry_at(&self, buffer: &[u8], index: u32) -> Result<Vec<u8>> {
+        Self::read_entry_from_buffer_at(buffer, index)
     }
 }
 
@@ -201,26 +171,18 @@ fn decode_cp932(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_helpers::{build_cp932_zip, create_test_zip, create_test_zip_buffer};
+    use crate::test_helpers::{build_cp932_zip, create_test_zip_buffer};
     use std::io::Write;
 
     #[test]
     fn list_images_returns_image_entries_only() {
-        let dir = crate::test_helpers::TempDir::new("zip_list");
-        let zip_path = dir.join("test.zip");
-        create_test_zip(
-            &zip_path,
-            &[
-                ("image1.jpg", b"fake-jpg"),
-                ("subfolder/image2.png", b"fake-png"),
-                ("readme.txt", b"text"),
-            ],
-        );
-
-        let reg = Arc::new(ExtensionRegistry::new());
-        let handler = ZipHandler::new(reg);
-        let entries = handler.list_images(&zip_path).unwrap().entries;
-
+        let buffer = create_test_zip_buffer(&[
+            ("image1.jpg", b"fake-jpg"),
+            ("subfolder/image2.png", b"fake-png"),
+            ("readme.txt", b"text"),
+        ]);
+        let handler = ZipHandler::new(Arc::new(ExtensionRegistry::new()));
+        let entries = handler.list_images_from_buffer(&buffer).unwrap().entries;
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].entry_name, "image1.jpg");
         assert_eq!(entries[0].file_name, "image1.jpg");
@@ -232,13 +194,9 @@ mod tests {
 
     #[test]
     fn read_entry_returns_data() {
-        let dir = crate::test_helpers::TempDir::new("zip_read");
-        let zip_path = dir.join("test.zip");
-        create_test_zip(&zip_path, &[("image.jpg", b"fake-jpg-data-123")]);
-
-        let reg = Arc::new(ExtensionRegistry::new());
-        let handler = ZipHandler::new(reg);
-        let data = handler.read_entry_at(&zip_path, None, 0).unwrap();
+        let buffer = create_test_zip_buffer(&[("image.jpg", b"fake-jpg-data-123")]);
+        let handler = ZipHandler::new(Arc::new(ExtensionRegistry::new()));
+        let data = handler.read_entry_at(&buffer, 0).unwrap();
         assert_eq!(data, b"fake-jpg-data-123");
     }
 

@@ -31,6 +31,15 @@ impl FileSource {
         }
     }
 
+    pub fn container_path(&self) -> Option<&Path> {
+        match self {
+            FileSource::ArchiveEntry { archive, .. } => Some(archive),
+            FileSource::PdfPage { pdf_path, .. } => Some(pdf_path),
+            FileSource::PendingContainer { container_path } => Some(container_path),
+            FileSource::File(_) => None,
+        }
+    }
+
     pub fn can_delete(&self) -> bool {
         self.file_path().is_some()
     }
@@ -77,7 +86,7 @@ impl FileSource {
                     return Ok(std::fs::read(path)?);
                 }
                 let index = entry_index.context("オンデマンド取得用のエントリ番号がない")?;
-                let read = |buffer: &[u8]| manager.read_entry_at(archive, Some(buffer), index);
+                let read = |buffer: &[u8]| manager.read_entry_at(archive, buffer, index);
                 let cached = buffers.read().expect("zip_buffers lock poisoned");
                 if let Some(buffer) = cached.get(archive) {
                     read(buffer.as_ref())
@@ -119,13 +128,12 @@ impl FileSource {
         matches!(self, FileSource::PendingContainer { .. })
     }
 
+    pub fn file_or_container_path(&self) -> Option<&Path> {
+        self.file_path().or_else(|| self.container_path())
+    }
+
     pub fn parent_dir(&self) -> Option<&Path> {
-        match self {
-            FileSource::File(path) => path.parent(),
-            FileSource::ArchiveEntry { archive, .. } => archive.parent(),
-            FileSource::PdfPage { pdf_path, .. } => pdf_path.parent(),
-            FileSource::PendingContainer { container_path } => container_path.parent(),
-        }
+        self.file_or_container_path()?.parent()
     }
 
     pub fn default_save_name(&self) -> String {
@@ -174,30 +182,17 @@ impl FileSource {
     }
 
     pub fn bookmark_default_stem(&self) -> Option<String> {
-        let container_stem = |p: &Path| {
-            p.file_stem()
-                .and_then(|s| s.to_str())
-                .map(std::string::ToString::to_string)
+        let name = match self.container_path() {
+            Some(path) => path.file_stem(),
+            None => self.parent_dir()?.file_name(),
         };
-        match self {
-            FileSource::File(path) => path
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .map(std::string::ToString::to_string),
-            FileSource::ArchiveEntry { archive, .. } => container_stem(archive),
-            FileSource::PdfPage { pdf_path, .. } => container_stem(pdf_path),
-            FileSource::PendingContainer { container_path } => container_stem(container_path),
-        }
+        name?.to_str().map(str::to_owned)
     }
 
     pub fn bookmark_container_key(&self) -> Option<PathBuf> {
-        match self {
-            FileSource::File(path) => path.parent().map(Path::to_path_buf),
-            FileSource::ArchiveEntry { archive, .. } => Some(archive.clone()),
-            FileSource::PdfPage { pdf_path, .. } => Some(pdf_path.clone()),
-            FileSource::PendingContainer { container_path } => Some(container_path.clone()),
-        }
+        self.container_path()
+            .or_else(|| self.parent_dir())
+            .map(Path::to_path_buf)
     }
 }
 
@@ -242,15 +237,6 @@ impl FileInfo {
 
 #[cfg(test)]
 impl FileSource {
-    pub fn archive_path(&self) -> Option<&Path> {
-        match self {
-            FileSource::ArchiveEntry { archive, .. } => Some(archive),
-            FileSource::PdfPage { pdf_path, .. } => Some(pdf_path),
-            FileSource::PendingContainer { container_path } => Some(container_path),
-            FileSource::File(_) => None,
-        }
-    }
-
     pub fn is_archive_entry(&self) -> bool {
         matches!(self, FileSource::ArchiveEntry { .. })
     }
@@ -417,7 +403,7 @@ mod tests {
         let source = FileSource::File(PathBuf::from(r"C:\images\test.jpg"));
         assert_eq!(source.display_path(), r"C:\images\test.jpg");
         assert!(!source.is_archive_entry());
-        assert!(source.archive_path().is_none());
+        assert!(source.container_path().is_none());
 
         let source = FileSource::ArchiveEntry {
             archive: PathBuf::from(r"C:\archive.zip"),
@@ -428,7 +414,10 @@ mod tests {
         };
         assert_eq!(source.display_path(), r"C:\archive.zip/folder/image.png");
         assert!(source.is_archive_entry());
-        assert_eq!(source.archive_path().unwrap(), Path::new(r"C:\archive.zip"));
+        assert_eq!(
+            source.container_path().unwrap(),
+            Path::new(r"C:\archive.zip")
+        );
     }
 
     #[test]
@@ -441,7 +430,7 @@ mod tests {
         assert!(!source.is_archive_entry());
         assert!(!source.can_delete());
         assert_eq!(
-            source.archive_path().unwrap(),
+            source.container_path().unwrap(),
             Path::new(r"C:\docs\test.pdf")
         );
 
@@ -491,6 +480,11 @@ mod tests {
             page_index: 0,
         };
         assert_eq!(pdf.parent_dir().unwrap(), Path::new(r"C:\docs"));
+
+        let pending = FileSource::PendingContainer {
+            container_path: PathBuf::from(r"C:\books\pending.zip"),
+        };
+        assert_eq!(pending.parent_dir().unwrap(), Path::new(r"C:\books"));
     }
 
     #[test]

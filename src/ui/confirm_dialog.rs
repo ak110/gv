@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, HGDIOBJ, Selec
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::dialog::{CANCEL_ID, CONFIRM_ID, DialogContext, DialogFont, DialogMetrics, show_dialog};
-use super::font::UiFont;
+use super::font::OwnedFont;
 use crate::util::{shorten_middle, text_width};
 
 const DIALOG_CLIENT_WIDTH_DIP: i32 = 384;
@@ -21,7 +21,7 @@ pub fn message_line_with_name(parent: HWND, name: &str, suffix: &str) -> String 
 
 pub fn message_line_with_name_for_dpi(dpi: u32, name: &str, suffix: &str) -> String {
     let metrics = DialogMetrics::for_dpi(dpi);
-    let font = UiFont::for_dpi(metrics.dpi);
+    let font = OwnedFont::standard(metrics.dpi);
     let name = unsafe {
         let dc = CreateCompatibleDC(None);
         let prev = SelectObject(dc, HGDIOBJ(font.hfont().0));

@@ -178,7 +178,7 @@ pub trait ArchiveHandler: Send + Sync {
         bail!("オンデマンド列挙未対応")
     }
 
-    fn read_entry_at(&self, _path: &Path, _buffer: Option<&[u8]>, _index: u32) -> Result<Vec<u8>> {
+    fn read_entry_at(&self, _buffer: &[u8], _index: u32) -> Result<Vec<u8>> {
         bail!("オンデマンド取得未対応")
     }
 }
@@ -250,14 +250,9 @@ impl ArchiveManager {
             .list_images_from_buffer(buffer)
     }
 
-    pub fn read_entry_at(
-        &self,
-        archive_path: &Path,
-        buffer: Option<&[u8]>,
-        index: u32,
-    ) -> Result<Vec<u8>> {
+    pub fn read_entry_at(&self, archive_path: &Path, buffer: &[u8], index: u32) -> Result<Vec<u8>> {
         self.find_handler(archive_path)?
-            .read_entry_at(archive_path, buffer, index)
+            .read_entry_at(buffer, index)
     }
 }
 
@@ -494,7 +489,7 @@ mod tests {
         let mgr = ArchiveManager::new(Arc::new(ExtensionRegistry::new()));
         let buf = crate::test_helpers::create_test_zip_buffer(&[("a.png", b"png")]);
         let err = mgr
-            .read_entry_at(Path::new("test.xyz"), Some(&buf), 0)
+            .read_entry_at(Path::new("test.xyz"), &buf, 0)
             .unwrap_err();
         assert_eq!(err.to_string(), "未対応のアーカイブ形式: test.xyz");
     }

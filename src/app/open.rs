@@ -123,15 +123,12 @@ impl AppWindow {
     }
 
     pub(super) fn action_open_containing_folder(&mut self) {
-        if let Some(source) = self.document.current_source() {
-            let target = match source {
-                crate::file_info::FileSource::ArchiveEntry { archive, .. } => archive.clone(),
-                crate::file_info::FileSource::PdfPage { pdf_path, .. } => pdf_path.clone(),
-                crate::file_info::FileSource::PendingContainer { container_path } => {
-                    container_path.clone()
-                }
-                crate::file_info::FileSource::File(path) => path.clone(),
-            };
+        if let Some(target) = self
+            .document
+            .current_source()
+            .and_then(|source| source.file_or_container_path())
+            .map(Path::to_path_buf)
+        {
             self.open_in_explorer_select(&target);
         }
     }

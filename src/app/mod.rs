@@ -49,7 +49,7 @@ use crate::selection::Selection;
 use crate::susie::SusieManager;
 use crate::ui::cursor_hider::{CursorHider, TIMER_ID_CURSOR_HIDE};
 use crate::ui::file_list_panel::FileListPanel;
-use crate::ui::font::MonospaceFont;
+use crate::ui::font::OwnedFont;
 use crate::ui::fullscreen::FullscreenState;
 use crate::ui::key_config::{InputChord, KeyConfig, Modifiers, MouseButton, WheelDirection};
 use crate::ui::menu;
@@ -160,7 +160,7 @@ pub(crate) struct AppWindow {
     pub(crate) menu: HMENU,
     pub(crate) menu_visible: bool,
     pub(crate) file_list_panel: FileListPanel,
-    pub(crate) monospace_font: MonospaceFont,
+    pub(crate) monospace_font: OwnedFont,
     pub(crate) selection: Selection,
     file_operation_directory: file_ops::FileOperationDirectory,
     pub(crate) slideshow_active: bool,
@@ -273,7 +273,7 @@ impl AppWindow {
         let file_list_panel = FileListPanel::create(hwnd);
 
         let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
-        let monospace_font = MonospaceFont::for_dpi(dpi);
+        let monospace_font = OwnedFont::monospace(dpi);
         unsafe {
             let _ = SendMessageW(
                 file_list_panel.listview_hwnd(),
@@ -791,7 +791,7 @@ impl AppWindow {
     }
 
     pub(super) fn on_dpi_changed(&mut self, new_dpi: u32) {
-        self.monospace_font = MonospaceFont::for_dpi(new_dpi);
+        self.monospace_font = OwnedFont::monospace(new_dpi);
         let hfont = self.monospace_font.hfont();
         let listview = self.file_list_panel.listview_hwnd();
         self.defer_ui(move || unsafe {

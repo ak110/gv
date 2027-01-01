@@ -331,7 +331,7 @@ mod tests {
     use super::*;
     use crate::file_info::FileSource;
     use crate::test_helpers::HiddenWindow;
-    use crate::ui::font::MonospaceFont;
+    use crate::ui::font::OwnedFont;
     use std::path::PathBuf;
 
     fn make_file_info(name: &str, marked: bool) -> FileInfo {
@@ -358,7 +358,7 @@ mod tests {
         ];
 
         for dpi in [96_u32, 120, 144, 168, 192] {
-            let font = MonospaceFont::for_dpi(dpi);
+            let font = OwnedFont::monospace(dpi);
             unsafe {
                 SendMessageW(
                     panel.listview,

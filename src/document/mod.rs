@@ -68,25 +68,18 @@ impl PreparedOpen {
     ) -> bool {
         let mut has_containers = false;
         for source in &data.entries {
-            match source {
-                FileSource::File(path) => {
-                    if let Ok(info) = crate::file_info::FileInfo::from_path(path) {
-                        self.files.push(info);
-                    }
+            if let Some(path) = source.container_path() {
+                has_containers = true;
+                if !containers.iter().any(|p| p == path)
+                    && !folder_containers.iter().any(|p| p == path)
+                    && path.exists()
+                {
+                    containers.push(path.to_path_buf());
                 }
-                FileSource::ArchiveEntry { archive: path, .. }
-                | FileSource::PdfPage { pdf_path: path, .. }
-                | FileSource::PendingContainer {
-                    container_path: path,
-                } => {
-                    has_containers = true;
-                    if !containers.contains(path)
-                        && !folder_containers.contains(path)
-                        && path.exists()
-                    {
-                        containers.push(path.clone());
-                    }
-                }
+            } else if let FileSource::File(path) = source
+                && let Ok(info) = crate::file_info::FileInfo::from_path(path)
+            {
+                self.files.push(info);
             }
         }
         has_containers
@@ -168,22 +161,13 @@ impl BookmarkData {
     fn expansion_priority(&self) -> (Vec<PathBuf>, bool) {
         let mut preferred = Vec::new();
         for source in self.entries.iter().skip(self.index) {
-            match source {
-                FileSource::File(path) => {
-                    if path.exists() {
-                        let skip_sync = preferred.is_empty();
-                        return (preferred, skip_sync);
-                    }
+            if let Some(path) = source.container_path() {
+                if path.exists() && !preferred.iter().any(|p| p == path) {
+                    preferred.push(path.to_path_buf());
                 }
-                FileSource::ArchiveEntry { archive: path, .. }
-                | FileSource::PdfPage { pdf_path: path, .. }
-                | FileSource::PendingContainer {
-                    container_path: path,
-                } => {
-                    if path.exists() && !preferred.contains(path) {
-                        preferred.push(path.clone());
-                    }
-                }
+            } else if source.file_path().is_some_and(Path::exists) {
+                let skip_sync = preferred.is_empty();
+                return (preferred, skip_sync);
             }
         }
         (preferred, false)
@@ -1903,6 +1887,18 @@ mod tests {
         assert!(!buffers.contains_key(&paths[1]));
     }
 
+    fn block_background_expansion(doc: &mut Document) -> Sender<()> {
+        let (release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
+        doc.test_expander = Some(Arc::new(move |path: &Path| {
+            let _ = release_rx.recv();
+            ContainerResult::Error {
+                path: path.to_path_buf(),
+                error: types::ContentError::new("blocked"),
+            }
+        }));
+        release_tx
+    }
+
     #[test]
     fn bookmark_snapshot_keeps_pending_unexpanded_and_preserves_displayed_edit() {
         use crate::test_helpers::{create_test_zip, png_bytes, solid_image};
@@ -1917,14 +1913,7 @@ mod tests {
             &[("1.png", &white), ("2.png", &png_bytes(black))],
         );
         let (mut doc, _events) = test_document();
-        let (_release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
-        doc.test_expander = Some(Arc::new(move |path: &Path| {
-            let _ = release_rx.recv();
-            ContainerResult::Error {
-                path: path.to_path_buf(),
-                error: types::ContentError::new("blocked"),
-            }
-        }));
+        let _release = block_background_expansion(&mut doc);
 
         doc.open_containers(&paths).unwrap();
         doc.apply_edit(solid_image(2, 1, black));
@@ -1963,14 +1952,7 @@ mod tests {
         crate::bookmark::save_bookmark(&bm_path, &entries, Some(3)).unwrap();
 
         let (mut doc, _events) = test_document();
-        let (_release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
-        doc.test_expander = Some(Arc::new(move |path: &Path| {
-            let _ = release_rx.recv();
-            ContainerResult::Error {
-                path: path.to_path_buf(),
-                error: types::ContentError::new("blocked"),
-            }
-        }));
+        let _release = block_background_expansion(&mut doc);
         doc.open(&bm_path).unwrap();
         assert!(
             matches!(doc.current_source(), Some(FileSource::ArchiveEntry { entry, .. }) if entry == "img_03.png")
@@ -2107,14 +2089,7 @@ mod tests {
 
         for multiple in [false, true] {
             let (mut doc, _events) = test_document();
-            let (_release_tx, release_rx) = crossbeam_channel::unbounded::<()>();
-            doc.test_expander = Some(Arc::new(move |path: &Path| {
-                let _ = release_rx.recv();
-                ContainerResult::Error {
-                    path: path.to_path_buf(),
-                    error: types::ContentError::new("blocked"),
-                }
-            }));
+            let _release = block_background_expansion(&mut doc);
             if multiple {
                 doc.open_multiple(&[bm.clone(), img1.clone()]).unwrap();
             } else {
@@ -2251,49 +2226,79 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bg_and_priority_workers_never_lose_expanded_result_before_all_done() {
-        use std::time::Duration;
-
-        let dir = setup_test_dir("expansion_all_done_order", 0);
-        let paths = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
+    fn expansion_archives<const N: usize>(dir: &Path, names: [&str; N]) -> [PathBuf; N] {
+        let paths = names.map(|name| dir.join(name));
         let white = create_1x1_white_png();
         for (i, path) in paths.iter().enumerate() {
             crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
         }
+        paths
+    }
+
+    struct ExpansionGate {
+        started: Receiver<()>,
+        release: Sender<()>,
+    }
+
+    impl ExpansionGate {
+        fn wait_started(&self) {
+            self.started
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+
+        fn release(self) {
+            self.release
+                .send_timeout((), std::time::Duration::from_secs(5))
+                .unwrap();
+        }
+    }
+
+    fn expansion_gate(target: PathBuf) -> (ExpansionGate, impl Fn(&Path)) {
+        let (notify, started) = crossbeam_channel::unbounded();
+        let (release, resume) = crossbeam_channel::bounded(0);
+        (ExpansionGate { started, release }, move |path| {
+            if path == target {
+                let _ = notify.send(());
+                let _ = resume.recv_timeout(std::time::Duration::from_secs(5));
+            }
+        })
+    }
+
+    fn wait_for_current_image(doc: &mut Document) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while doc.current_image().is_none() {
+            assert!(std::time::Instant::now() < deadline, "image timed out");
+            doc.process_expand_results();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn bg_and_priority_workers_never_lose_expanded_result_before_all_done() {
+        let dir = setup_test_dir("expansion_all_done_order", 0);
+        let paths = expansion_archives(&dir, ["a.zip", "b.zip", "c.zip"]);
 
         for bg_finishes_first in [true, false] {
-            let (b_started_tx, b_started_rx) = crossbeam_channel::unbounded();
-            let (b_release_tx, b_release_rx) = crossbeam_channel::unbounded();
-            let (c_started_tx, c_started_rx) = crossbeam_channel::unbounded();
-            let (c_release_tx, c_release_rx) = crossbeam_channel::unbounded();
-
             let (mut doc, _events) = test_document();
-            let archive_manager = Arc::clone(&doc.archive_manager);
-            let b_path = paths[1].clone();
-            let c_path = paths[2].clone();
-            doc.test_expander = Some(Arc::new(move |path: &Path| {
-                if path == b_path {
-                    let _ = b_started_tx.send(());
-                    let _ = b_release_rx.recv_timeout(Duration::from_secs(5));
-                } else if path == c_path {
-                    let _ = c_started_tx.send(());
-                    let _ = c_release_rx.recv_timeout(Duration::from_secs(5));
-                }
-                process_single_container(path, &archive_manager, Document::is_pdf)
-            }));
+            let (b, pause_b) = expansion_gate(paths[1].clone());
+            let (c, pause_c) = expansion_gate(paths[2].clone());
+            doc.before_background_expansion_for_test(move |path| {
+                pause_b(path);
+                pause_c(path);
+            });
 
             doc.open_containers(&paths).unwrap();
-            b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            b.wait_started();
             doc.navigate(Navigation::To(2));
-            c_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            c.wait_started();
 
             if bg_finishes_first {
-                b_release_tx.send(()).unwrap();
-                c_release_tx.send(()).unwrap();
+                b.release();
+                c.release();
             } else {
-                c_release_tx.send(()).unwrap();
-                b_release_tx.send(()).unwrap();
+                c.release();
+                b.release();
             }
 
             doc.wait_background_expansion_for_test();
@@ -2310,27 +2315,20 @@ mod tests {
     #[test]
     fn navigating_to_in_flight_container_reuses_single_expansion_and_displays_image() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::Duration;
 
         let dir = setup_test_dir("expansion_in_flight_reuse", 0);
-        let paths = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
-        let white = create_1x1_white_png();
-        for (i, path) in paths.iter().enumerate() {
-            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
-        }
+        let paths = expansion_archives(&dir, ["a.zip", "b.zip", "c.zip"]);
 
-        let (started_tx, started_rx) = crossbeam_channel::unbounded();
-        let (release_tx, release_rx) = crossbeam_channel::unbounded();
         let call_counts: Arc<Mutex<HashMap<PathBuf, usize>>> = Arc::new(Mutex::new(HashMap::new()));
         let max_bg_parallel = Arc::new(AtomicUsize::new(0));
         let cur_bg_parallel = Arc::new(AtomicUsize::new(0));
 
         let (mut doc, _events) = test_document();
-        let archive_manager = Arc::clone(&doc.archive_manager);
         let counts_clone = Arc::clone(&call_counts);
         let cur_clone = Arc::clone(&cur_bg_parallel);
         let max_clone = Arc::clone(&max_bg_parallel);
-        let b_path = paths[1].clone();
+        let (b, pause_b) = expansion_gate(paths[1].clone());
+        let expand = doc.make_expand_fn();
         doc.test_expander = Some(Arc::new(move |path: &Path| {
             {
                 let mut counts = counts_clone.lock().expect("counts lock poisoned");
@@ -2340,11 +2338,8 @@ mod tests {
                 let prev = cur_clone.fetch_add(1, Ordering::SeqCst);
                 max_clone.fetch_max(prev + 1, Ordering::SeqCst);
             }
-            if path == b_path {
-                let _ = started_tx.send(path.to_path_buf());
-                let _ = release_rx.recv_timeout(Duration::from_secs(5));
-            }
-            let result = process_single_container(path, &archive_manager, Document::is_pdf);
+            pause_b(path);
+            let result = expand(path);
             if std::thread::current().name() == Some("bg-expansion") {
                 cur_clone.fetch_sub(1, Ordering::SeqCst);
             }
@@ -2353,29 +2348,16 @@ mod tests {
 
         doc.open_containers(&paths).unwrap();
         let gen_before = doc.expansion.generation;
-        assert_eq!(
-            started_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-            paths[1]
-        );
+        b.wait_started();
 
         doc.navigate(Navigation::To(1));
         assert_eq!(doc.expansion.generation, gen_before);
         assert!(doc.current_image().is_none());
 
-        release_tx.send(()).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while doc.current_image().is_none() {
-            assert!(std::time::Instant::now() < deadline, "timed out");
-            doc.process_expand_results();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        b.release();
+        wait_for_current_image(&mut doc);
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while doc.file_list.has_pending() {
-            assert!(std::time::Instant::now() < deadline, "timed out");
-            doc.process_expand_results();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        doc.wait_background_expansion_for_test();
 
         let counts = call_counts.lock().expect("counts lock poisoned");
         assert_eq!(counts.get(&paths[1]), Some(&1));
@@ -2385,57 +2367,34 @@ mod tests {
 
     #[test]
     fn navigating_to_pending_container_expands_without_waiting_for_bg_worker() {
-        use std::time::Duration;
-
         let dir = setup_test_dir("expansion_priority_slot", 0);
-        let paths = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
-        let white = create_1x1_white_png();
-        for (i, path) in paths.iter().enumerate() {
-            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
-        }
+        let paths = expansion_archives(&dir, ["a.zip", "b.zip", "c.zip"]);
 
-        let (b_started_tx, b_started_rx) = crossbeam_channel::unbounded();
-        let (b_release_tx, b_release_rx) = crossbeam_channel::unbounded();
         let call_counts: Arc<Mutex<HashMap<PathBuf, usize>>> = Arc::new(Mutex::new(HashMap::new()));
 
         let (mut doc, _events) = test_document();
-        let archive_manager = Arc::clone(&doc.archive_manager);
         let counts_clone = Arc::clone(&call_counts);
-        let b_path = paths[1].clone();
-        doc.test_expander = Some(Arc::new(move |path: &Path| {
+        let (b, pause_b) = expansion_gate(paths[1].clone());
+        doc.before_background_expansion_for_test(move |path| {
             {
                 let mut counts = counts_clone.lock().expect("counts lock poisoned");
                 *counts.entry(path.to_path_buf()).or_insert(0) += 1;
             }
-            if path == b_path {
-                let _ = b_started_tx.send(());
-                let _ = b_release_rx.recv_timeout(Duration::from_secs(5));
-            }
-            process_single_container(path, &archive_manager, Document::is_pdf)
-        }));
+            pause_b(path);
+        });
 
         doc.open_containers(&paths).unwrap();
-        b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        b.wait_started();
 
         FAILED_WORKER.set("priority-expansion");
         doc.navigate(Navigation::To(2));
         assert_eq!(FAILED_WORKER.get(), "");
         doc.navigate(Navigation::To(0));
         doc.navigate(Navigation::To(2));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while doc.current_image().is_none() {
-            assert!(std::time::Instant::now() < deadline, "priority timed out");
-            doc.process_expand_results();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_current_image(&mut doc);
 
-        b_release_tx.send(()).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while doc.file_list.has_pending() {
-            assert!(std::time::Instant::now() < deadline, "bg timed out");
-            doc.process_expand_results();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        b.release();
+        doc.wait_background_expansion_for_test();
 
         let counts = call_counts.lock().expect("counts lock poisoned");
         assert_eq!(counts.get(&paths[1]), Some(&1));
@@ -2444,67 +2403,40 @@ mod tests {
 
     #[test]
     fn busy_priority_worker_expands_latest_navigation_target_next() {
-        use std::time::Duration;
-
         let dir = setup_test_dir("expansion_priority_latest", 0);
-        let paths = ["a.zip", "b.zip", "c.zip", "d.zip", "e.zip"].map(|name| dir.join(name));
-        let white = create_1x1_white_png();
-        for (i, path) in paths.iter().enumerate() {
-            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
-        }
+        let paths = expansion_archives(&dir, ["a.zip", "b.zip", "c.zip", "d.zip", "e.zip"]);
 
-        let (b_started_tx, b_started_rx) = crossbeam_channel::unbounded();
-        let (b_release_tx, b_release_rx) = crossbeam_channel::unbounded();
-        let (c_started_tx, c_started_rx) = crossbeam_channel::unbounded();
-        let (c_release_tx, c_release_rx) = crossbeam_channel::unbounded();
         let priority_order: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
 
         let (mut doc, _events) = test_document();
-        let archive_manager = Arc::clone(&doc.archive_manager);
         let order_clone = Arc::clone(&priority_order);
-        let b_path = paths[1].clone();
-        let c_path = paths[2].clone();
-        doc.test_expander = Some(Arc::new(move |path: &Path| {
+        let (b, pause_b) = expansion_gate(paths[1].clone());
+        let (c, pause_c) = expansion_gate(paths[2].clone());
+        doc.before_background_expansion_for_test(move |path| {
             if std::thread::current().name() == Some("priority-expansion") {
                 order_clone
                     .lock()
                     .expect("order lock poisoned")
                     .push(path.to_path_buf());
             }
-            if path == b_path {
-                let _ = b_started_tx.send(());
-                let _ = b_release_rx.recv_timeout(Duration::from_secs(5));
-            } else if path == c_path {
-                let _ = c_started_tx.send(());
-                let _ = c_release_rx.recv_timeout(Duration::from_secs(5));
-            }
-            process_single_container(path, &archive_manager, Document::is_pdf)
-        }));
+            pause_b(path);
+            pause_c(path);
+        });
 
         doc.open_containers(&paths).unwrap();
-        b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        b.wait_started();
 
         doc.navigate(Navigation::To(2));
-        c_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        c.wait_started();
 
         doc.navigate(Navigation::To(3));
         doc.navigate(Navigation::To(4));
-        c_release_tx.send(()).unwrap();
+        c.release();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while doc.current_image().is_none() {
-            assert!(std::time::Instant::now() < deadline, "latest timed out");
-            doc.process_expand_results();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_current_image(&mut doc);
 
-        b_release_tx.send(()).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while doc.file_list.has_pending() {
-            assert!(std::time::Instant::now() < deadline, "all timed out");
-            doc.process_expand_results();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        b.release();
+        doc.wait_background_expansion_for_test();
 
         let order = priority_order.lock().expect("order lock poisoned");
         assert_eq!(order.as_slice(), &[paths[2].clone(), paths[4].clone()]);
@@ -2512,48 +2444,28 @@ mod tests {
 
     #[test]
     fn list_removal_discards_removed_container_without_restarting_others() {
-        use std::time::Duration;
-
         let dir = setup_test_dir("expansion_removal", 0);
-        let paths = ["a.zip", "b.zip", "c.zip"].map(|name| dir.join(name));
-        let white = create_1x1_white_png();
-        for (i, path) in paths.iter().enumerate() {
-            crate::test_helpers::create_test_zip(path, &[(format!("{i}.png").as_str(), &white)]);
-        }
+        let paths = expansion_archives(&dir, ["a.zip", "b.zip", "c.zip"]);
 
-        let (b_started_tx, b_started_rx) = crossbeam_channel::unbounded();
-        let (b_release_tx, b_release_rx) = crossbeam_channel::unbounded();
         let (mut doc, _events) = test_document();
-        let archive_manager = Arc::clone(&doc.archive_manager);
-        let b_path = paths[1].clone();
-        doc.test_expander = Some(Arc::new(move |path: &Path| {
-            if path == b_path {
-                let _ = b_started_tx.send(());
-                let _ = b_release_rx.recv_timeout(Duration::from_secs(5));
-            }
-            process_single_container(path, &archive_manager, Document::is_pdf)
-        }));
+        let (b, pause_b) = expansion_gate(paths[1].clone());
+        doc.before_background_expansion_for_test(pause_b);
 
         doc.open_containers(&paths).unwrap();
         let gen_before = doc.expansion.generation;
-        b_started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        b.wait_started();
 
         doc.remove_indices_from_list(&[1]);
         assert_eq!(doc.expansion.generation, gen_before);
-        b_release_tx.send(()).unwrap();
+        b.release();
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while doc.file_list.has_pending() || doc.expansion.active.is_some() {
-            assert!(std::time::Instant::now() < deadline, "timed out");
-            doc.process_expand_results();
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        doc.wait_background_expansion_for_test();
         assert_eq!(doc.file_list.len(), 2);
         assert!(
             doc.file_list
                 .files()
                 .iter()
-                .all(|f| f.source.archive_path() != Some(paths[1].as_path()))
+                .all(|f| f.source.container_path() != Some(paths[1].as_path()))
         );
     }
 

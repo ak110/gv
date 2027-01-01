@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use crate::file_info::{FileInfo, FileSource};
+use crate::file_info::FileInfo;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum GroupKey {
@@ -10,14 +10,11 @@ pub(super) enum GroupKey {
 }
 
 pub(crate) fn group_key(info: &FileInfo) -> GroupKey {
-    match &info.source {
-        FileSource::ArchiveEntry { archive, .. } => GroupKey::Archive(archive.clone()),
-        FileSource::PdfPage { pdf_path, .. } => GroupKey::Archive(pdf_path.clone()),
-        FileSource::PendingContainer { container_path } => {
-            GroupKey::Archive(container_path.clone())
-        }
-        FileSource::File(path) => GroupKey::Folder(
-            path.parent()
+    match info.source.container_path() {
+        Some(path) => GroupKey::Archive(path.to_path_buf()),
+        None => GroupKey::Folder(
+            info.source
+                .parent_dir()
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_default(),
         ),
