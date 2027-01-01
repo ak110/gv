@@ -20,14 +20,11 @@ pub fn median_filter(image: &DecodedImage, region: Option<&PixelRect>) -> Decode
     for y in y0..y1 {
         for x in x0..x1 {
             for ch in 0..3 {
-                let mut values = Vec::with_capacity(9);
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        let nx = (x + dx).clamp(0, w_i - 1) as usize;
-                        let ny = (y + dy).clamp(0, h_i - 1) as usize;
-                        values.push(image.data[(ny * w_u + nx) * 4 + ch]);
-                    }
-                }
+                let mut values: [u8; 9] = std::array::from_fn(|i| {
+                    let nx = (x - 1 + (i % 3) as i32).clamp(0, w_i - 1) as usize;
+                    let ny = (y - 1 + (i / 3) as i32).clamp(0, h_i - 1) as usize;
+                    image.data[(ny * w_u + nx) * 4 + ch]
+                });
                 values.sort_unstable();
                 let offset = (y as usize * w_u + x as usize) * 4 + ch;
                 data[offset] = values[4];
@@ -205,6 +202,28 @@ mod tests {
         let mut impulse = uniform_image(3, 3, 0);
         impulse.data[16] = 90;
         assert_eq!(median_filter(&impulse, None).data[16], 0);
+        let corner = PixelRect::from_two_points(0, 0, 1, 1);
+        assert_eq!(median_filter(&impulse, Some(&corner)).data, impulse.data);
+    }
+
+    #[test]
+    fn median_uses_neighbors_outside_selection_on_thin_images() {
+        for (width, height) in [(3, 1), (1, 3)] {
+            let img = DecodedImage {
+                width,
+                height,
+                data: vec![20, 70, 40, 0, 90, 10, 30, 77, 10, 50, 80, 255],
+            };
+            let region = PixelRect {
+                x: (width / 2) as i32,
+                y: (height / 2) as i32,
+                width: 1,
+                height: 1,
+            };
+            let expected = [20, 70, 40, 0, 20, 50, 40, 77, 10, 50, 80, 255];
+            assert_eq!(median_filter(&img, Some(&region)).data, expected);
+            assert_eq!(median_filter(&img, None).data, expected);
+        }
     }
 
     #[test]
