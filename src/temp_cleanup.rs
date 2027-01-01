@@ -69,7 +69,11 @@ pub(crate) fn is_cleanup_target(root: &Path, path: &Path) -> io::Result<bool> {
     let Some((parent, name)) = path.parent().zip(path.file_name()) else {
         return Ok(false);
     };
-    let root = root.canonicalize()?;
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
     let parent = parent.canonicalize()?;
     let Ok(relative) = parent.strip_prefix(root) else {
         return Ok(false);

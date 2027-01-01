@@ -664,6 +664,31 @@ mod tests {
     }
 
     #[test]
+    fn missing_temp_directory_keeps_regular_image_export_available() {
+        use crate::app::ExportFormat;
+        use crate::shell::file_operations::test_driver::with_selected_path;
+
+        let dir = TempDir::new("export_without_temp");
+        let original = solid_image(4, 3, [10, 20, 30, 255]);
+        let source = dir.join("photo.png");
+        crate::test_helpers::write_png(&source, &original);
+        let app = app_pasting_into(&dir.join("missing"));
+        app.open_image_file(&source);
+        let (name, initial) = app.borrow().export_defaults(ExportFormat::Png);
+        assert_eq!(name, "photo.png");
+        assert_eq!(
+            initial.unwrap().canonicalize().unwrap(),
+            dir.canonicalize().unwrap()
+        );
+        let out = dir.join("copy.png");
+        with_selected_path(out.clone(), || {
+            app.with_app(|state| state.export_image(ExportFormat::Png));
+        });
+        app.destroy();
+        assert_same_image(&decode_file(&out), &original);
+    }
+
+    #[test]
     fn pasted_image_exports_survive_window_close_and_startup_cleanup() {
         use crate::app::ExportFormat;
         use crate::shell::file_operations::test_driver::with_selected_path;
