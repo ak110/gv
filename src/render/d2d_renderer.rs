@@ -1151,10 +1151,31 @@ mod tests {
             let image = crate::test_helpers::solid_image(100, 100, [color, color, color, 255]);
             renderer.image_changed();
             renderer.draw(Some(&image), Some(&selection)).unwrap();
-            for x in [43, 50, 56] {
-                assert_eq!(renderer.drawn_pixel(x, 43), [color; 3]);
+            for y in 43..57 {
+                for x in 43..57 {
+                    assert_eq!(renderer.drawn_pixel(x, y), [color; 3], "x={x} y={y}");
+                }
             }
-            assert!((35..43).any(|y| renderer.drawn_pixel(46, y)[0].abs_diff(color) >= 100));
+            let scale = renderer.layout.ui_scale;
+            let border = (2.0 * scale).ceil() as u32;
+            let reach = (6.0 * scale).ceil() as u32;
+            let check = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+                let visible = x.clone().any(|i| {
+                    y.clone()
+                        .any(|j| renderer.drawn_pixel(i, j)[0].abs_diff(color) >= 100)
+                });
+                assert!(visible, "x={x:?} y={y:?} color={color} scale={scale}");
+            };
+            for end in [43..43 + border, 57 - border..57] {
+                for edge in [43 - border..43, 57..57 + border] {
+                    check(end.clone(), edge.clone());
+                    check(edge, end.clone());
+                }
+            }
+            for handle in [43 - reach..43 - border, 57 + border..57 + reach] {
+                check(49..51, handle.clone());
+                check(handle, 49..51);
+            }
         }
     }
 
