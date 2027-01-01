@@ -112,8 +112,7 @@ Rustは`Cargo.lock`、ドキュメント用のpnpm依存は`pnpm-lock.yaml`、mi
 依存の更新は`mise run update`で行い、`mise.lock`も同じタスクの`mise lock --bump`で更新する。
 公開待機は公開から一定期間たったバージョンだけを取り込む待機であり、`pnpm-workspace.yaml`の`minimumReleaseAge`、`pyproject.toml`の`exclude-newer`、`.github/dependabot.yaml`の`cooldown`で設定する。
 
-`cargo-deny`（`deny.toml`設定）でライセンスチェックと脆弱性アドバイザリチェックを実施する。
-`mise run test`に組み込まれているため、コミット前に自動実行される。
+コミット前に`mise run test`を手動で実行し、`cargo-deny`でRustの依存パッケージのライセンスと既知の脆弱性を確認する。
 `master` 宛てのPRでは、追加・更新される依存の既知の脆弱性をGitHub ActionsのDependency Reviewで確認する。
 このチェックはマージ条件には加えない。導入後に公表される脆弱性は既存の定期監査で確認する。
 
