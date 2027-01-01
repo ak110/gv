@@ -377,11 +377,11 @@ fn rollback_target(ops: &mut impl UpdateOps, cause: &str) -> (bool, UpdateError)
 
 fn rollback_all(
     ops: &mut impl UpdateOps,
-    placed_extras: &[(usize, bool)],
-    mut extra_errors: Vec<String>,
+    rollback_extras: &[(usize, bool)],
     cause: &str,
 ) -> UpdateError {
-    for &(index, had_backup) in placed_extras.iter().rev() {
+    let mut extra_errors = Vec::new();
+    for &(index, had_backup) in rollback_extras.iter().rev() {
         let name = ops.extra_name(index);
         if ops.extra_exists(index)
             && let Err(e) = ops.remove_extra(index)
@@ -440,44 +440,28 @@ fn execute_update_with_ops(ops: &mut impl UpdateOps) -> std::result::Result<(), 
         return Err(err);
     }
 
-    let mut placed_extras: Vec<(usize, bool)> = Vec::new();
+    let mut rollback_extras: Vec<(usize, bool)> = Vec::new();
     for index in 0..ops.extra_count() {
         let had_backup = ops.extra_exists(index);
         if had_backup && let Err(e) = ops.backup_extra(index) {
             return Err(rollback_all(
                 ops,
-                &placed_extras,
-                Vec::new(),
+                &rollback_extras,
                 &format!("付属ファイルの退避に失敗しました: {e:#}"),
             ));
         }
+        rollback_extras.push((index, had_backup));
         if let Err(e) = ops.install_extra(index) {
             let name = ops.extra_name(index);
-            let mut extra_errors = Vec::new();
-            let mut removed_ok = true;
-            if ops.extra_exists(index)
-                && let Err(rm_err) = ops.remove_extra(index)
-            {
-                extra_errors.push(format!("{name}の削除失敗: {rm_err:#}"));
-                removed_ok = false;
-            }
-            if removed_ok
-                && had_backup
-                && let Err(rest_err) = ops.restore_extra(index)
-            {
-                extra_errors.push(format!("{name}の復元失敗: {rest_err:#}"));
-            }
             return Err(rollback_all(
                 ops,
-                &placed_extras,
-                extra_errors,
+                &rollback_extras,
                 &format!("付属ファイル（{name}）の配置に失敗しました: {e:#}"),
             ));
         }
-        placed_extras.push((index, had_backup));
     }
 
-    for &(index, had_backup) in &placed_extras {
+    for &(index, had_backup) in &rollback_extras {
         if had_backup {
             ops.remove_extra_backup(index);
         }
@@ -1368,6 +1352,7 @@ mod tests {
                 Ok(())
             }
             fn restore_extra(&mut self, index: usize) -> Result<()> {
+                assert!(!self.extra_exists[index]);
                 if self.fail_restore_extra == Some(index) {
                     anyhow::bail!("restore denied")
                 }
@@ -1399,7 +1384,13 @@ mod tests {
                 "{err:?}"
             );
             assert!(err.next_action.contains(".gv_update_bak"), "{err:?}");
+            let cause = if fail_remove.is_some() {
+                "remove denied"
+            } else {
+                "restore denied"
+            };
             assert!(err.detail.contains(expected_name), "{err:?}");
+            assert!(err.detail.contains(cause), "{err:?}");
         }
     }
 }
