@@ -11,7 +11,7 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.pyfltr]
 preset = "latest"
 rust = true
-# scripts/配下のprek用検査スクリプトを対象にするため、Python系の検査を有効にする
+# scripts/配下のリリースやセットアップ用のスクリプトも検査する。
 python = true
 js-runner = "direct"
 prettier = true
