@@ -1,0 +1,10 @@
+{
+  "prepare": [
+    "uv",
+    "run",
+    "--no-project",
+    "{worktree}/scripts/prepare_lane.py",
+    "{worktree}"
+  ],
+  "prepare_outputs": ["node_modules", ".mise.local.toml"]
+}

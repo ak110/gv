@@ -36,6 +36,7 @@ agent-basicsの導入は[初回セットアップ](docs/development/development.
 環境間で検証条件をそろえるため、Rust・Node.js・pnpmなどはmise経由で実行し、`mise.toml`のタスクを使う。
 
 - Linux（Debian/Ubuntu）では最初に`mise run setup-linux`を実行する
+  - `atk lane create`で作った作業ツリーは`scripts/prepare_lane.py`が準備を済ませているため、そのまま検証を始める
   - Git管理外の`.mise.local.toml`にcargo-xwinの設定が入り、`mise run build`と`mise run test`でWindows向けにコンパイルできる
   - 成果物は`target/x86_64-pc-windows-msvc/`に出力される
   - `--cfg gv_no_rar`でRAR展開がビルド・clippy・テストのコンパイルから外れるため、RARを含むテストの合否はWindows CIで判定する
