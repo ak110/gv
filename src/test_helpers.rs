@@ -132,7 +132,8 @@ pub fn solid_image(width: u32, height: u32, rgba: [u8; 4]) -> DecodedImage {
 }
 
 pub fn write_png(path: &Path, image: &DecodedImage) {
-    image::RgbaImage::from_raw(image.width, image.height, image.data.clone())
+    image
+        .rgba_buffer()
         .expect("テスト素材の画素数が寸法と一致すること")
         .save_with_format(path, image::ImageFormat::Png)
         .unwrap();

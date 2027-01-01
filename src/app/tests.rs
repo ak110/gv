@@ -666,9 +666,15 @@ fn oriented_image_is_exported_as_displayed() {
         sel.height as u32,
     )
     .to_image();
-    let out = dir.join("selection.png");
-    app.with_app(|state| state.write_current_image(ExportFormat::Png, &out).unwrap());
-    assert_eq!(image::open(&out).unwrap().into_rgba8(), expected_crop);
+    for format in [ExportFormat::Png, ExportFormat::Bmp] {
+        let out = dir.join(format!("selection.{}", format.extension()));
+        app.with_app(|state| state.write_current_image(format, &out).unwrap());
+        assert_eq!(image::open(&out).unwrap().into_rgba8(), expected_crop);
+        assert_eq!(
+            &app.borrow().document.current_image().unwrap().data,
+            displayed.as_raw()
+        );
+    }
     app.with_app(|state| state.execute_action(Action::Crop));
     let state = app.borrow();
     let cropped = state.document.current_image().unwrap();

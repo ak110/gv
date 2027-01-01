@@ -107,16 +107,18 @@ pub(super) fn write_image_to_path(
     format: ExportFormat,
     path: &Path,
 ) -> Result<()> {
-    let rgba = match format {
-        ExportFormat::Jpg => crate::filter::color::apply_alpha(image, None).data,
-        ExportFormat::Png | ExportFormat::Bmp => image.data.clone(),
-    };
-    let img_buf = image::RgbaImage::from_raw(image.width, image.height, rgba)
-        .ok_or_else(|| anyhow::anyhow!("画像バッファの作成に失敗しました"))?;
-    let dynamic = image::DynamicImage::ImageRgba8(img_buf);
     crate::shell::file_operations::save_atomic(path, |file| {
-        dynamic
-            .write_to(file, format.image_format())
-            .context("画像の保存に失敗しました")
+        match format {
+            ExportFormat::Jpg => {
+                let rgba = crate::filter::color::apply_alpha(image, None).data;
+                let buffer = image::RgbaImage::from_raw(image.width, image.height, rgba)
+                    .context("画像バッファの作成に失敗しました")?;
+                image::DynamicImage::ImageRgba8(buffer).write_to(file, format.image_format())
+            }
+            ExportFormat::Png | ExportFormat::Bmp => {
+                image.rgba_buffer()?.write_to(file, format.image_format())
+            }
+        }
+        .context("画像の保存に失敗しました")
     })
 }

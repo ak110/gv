@@ -17,6 +17,12 @@ impl DecodedImage {
     pub fn memory_size(&self) -> usize {
         self.data.len()
     }
+
+    pub fn rgba_buffer(&self) -> anyhow::Result<image::ImageBuffer<image::Rgba<u8>, &[u8]>> {
+        use anyhow::Context as _;
+        image::ImageBuffer::from_raw(self.width, self.height, self.data.as_slice())
+            .context("画像バッファの作成に失敗しました")
+    }
 }
 
 pub struct ImageMetadata {
@@ -99,10 +105,9 @@ pub fn decode_source(
 }
 
 pub fn encode_png(image: &DecodedImage) -> anyhow::Result<Vec<u8>> {
-    use anyhow::Context as _;
-    let buffer = image::RgbaImage::from_raw(image.width, image.height, image.data.clone())
-        .context("画像バッファの作成に失敗")?;
     let mut output = std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(buffer).write_to(&mut output, image::ImageFormat::Png)?;
+    image
+        .rgba_buffer()?
+        .write_to(&mut output, image::ImageFormat::Png)?;
     Ok(output.into_inner())
 }

@@ -54,15 +54,12 @@ impl PastedImageFiles {
     }
 
     pub(super) fn save(&mut self, image: &DecodedImage) -> Result<PathBuf> {
-        let img_buf = image::RgbaImage::from_raw(image.width, image.height, image.data.clone())
-            .context("画像バッファの作成に失敗しました")?;
-        let mut png = Vec::new();
-        image::DynamicImage::ImageRgba8(img_buf)
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .context("PNGへの変換に失敗しました")?;
+        let png = crate::image::encode_png(image).context("PNGへの変換に失敗しました")?;
 
         let (path, mut file) = crate::temp_cleanup::create_paste_file(&self.dir)
             .context("一時ファイルを作成できませんでした")?;
+        #[cfg(test)]
+        let mut png = png;
         #[cfg(test)]
         if std::mem::take(&mut self.fail_next_write) {
             let _ = file.write_all(&png[..png.len() / 2]);
