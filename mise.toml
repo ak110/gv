@@ -112,6 +112,10 @@ run = [
 [tasks.test]
 description = "全チェック実行（これを通過すればコミット可能）"
 run = [
+  "bash scripts/cache_test_deps_linux.sh || echo '依存のキャッシュを準備できなかったため、通常の検査を続けます。' >&2",
+  "uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr run",
+]
+run_windows = [
   "uvx --exclude-newer-package pyfltr2=false --from pyfltr2 pyfltr run",
 ]
 
