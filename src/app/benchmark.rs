@@ -137,7 +137,7 @@ fn encode(img: &image::RgbImage, format: image::ImageFormat) -> Vec<u8> {
     buf.into_inner()
 }
 
-fn build_pdf(jpegs: &[Vec<u8>], width: u32, height: u32) -> Vec<u8> {
+fn build_pdf(jpegs: &[(String, Vec<u8>)], width: u32, height: u32) -> Vec<u8> {
     let page_w = f64::from(width) * 72.0 / 96.0;
     let page_h = f64::from(height) * 72.0 / 96.0;
     let mut out: Vec<u8> = b"%PDF-1.4\n".to_vec();
@@ -161,7 +161,7 @@ fn build_pdf(jpegs: &[Vec<u8>], width: u32, height: u32) -> Vec<u8> {
         )
         .as_bytes(),
     );
-    for (i, jpeg) in jpegs.iter().enumerate() {
+    for (i, (_, jpeg)) in jpegs.iter().enumerate() {
         let page_id = page_ids[i];
         let content_id = page_id + 1;
         let image_id = page_id + 2;
@@ -206,32 +206,27 @@ fn build_pdf(jpegs: &[Vec<u8>], width: u32, height: u32) -> Vec<u8> {
 }
 
 fn prepare_inputs(dir: &Path, width: u32, height: u32, count: usize) -> Vec<(String, PathBuf)> {
-    use std::io::Write as _;
     let jpeg_dir = dir.join("jpeg");
     let png_dir = dir.join("png");
     std::fs::create_dir_all(&jpeg_dir).unwrap();
     std::fs::create_dir_all(&png_dir).unwrap();
     let zip_path = dir.join("images.zip");
     let pdf_path = dir.join("pages.pdf");
-    let mut zip = ::zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
-    let zip_options = ::zip::write::SimpleFileOptions::default()
-        .compression_method(::zip::CompressionMethod::Stored);
     let mut jpegs = Vec::new();
     for i in 0..count {
         let img = material_image(width, height, i as u32);
         let name = format!("image_{i:03}");
         let jpeg = encode(&img, image::ImageFormat::Jpeg);
-        std::fs::write(jpeg_dir.join(format!("{name}.jpg")), &jpeg).unwrap();
+        let jpeg_name = format!("{name}.jpg");
+        std::fs::write(jpeg_dir.join(&jpeg_name), &jpeg).unwrap();
         std::fs::write(
             png_dir.join(format!("{name}.png")),
             encode(&img, image::ImageFormat::Png),
         )
         .unwrap();
-        zip.start_file(format!("{name}.jpg"), zip_options).unwrap();
-        zip.write_all(&jpeg).unwrap();
-        jpegs.push(jpeg);
+        jpegs.push((jpeg_name, jpeg));
     }
-    zip.finish().unwrap();
+    crate::test_helpers::create_test_zip_from_files(&zip_path, &jpegs);
     std::fs::write(&pdf_path, build_pdf(&jpegs, width, height)).unwrap();
     vec![
         ("jpeg-folder".to_string(), jpeg_dir.join("image_000.jpg")),

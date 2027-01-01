@@ -188,7 +188,6 @@ mod tests {
     use crate::test_helpers::{
         create_1x1_white_png, test_archive_manager, test_decoder, test_zip_buffers,
     };
-    use std::io::Write;
 
     #[test]
     fn load_and_receive_response() {
@@ -349,15 +348,7 @@ mod tests {
         std::fs::write(&path, b"image").unwrap();
         std::fs::write(&temp, b"image").unwrap();
         let archive = dir.join("images.zip");
-        let mut writer = ::zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        writer
-            .start_file(
-                "folder/actual.png",
-                ::zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        writer.write_all(b"image").unwrap();
-        let bytes = writer.finish().unwrap().into_inner();
+        let bytes = crate::test_helpers::single_entry_zip("folder/actual.png", b"image");
         let buffers = test_zip_buffers();
         buffers
             .write()

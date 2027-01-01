@@ -1753,7 +1753,6 @@ impl Drop for Document {
 mod tests {
     use super::*;
     use crate::test_helpers::{create_1x1_white_png, setup_test_dir};
-    use std::io::Write;
 
     use crate::test_helpers::test_document;
 
@@ -2639,16 +2638,7 @@ mod tests {
             std::fs::write(folder.join(name), data).unwrap();
         }
         let zip_path = dir.join("images.zip");
-        {
-            let mut writer = ::zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
-            let opts = ::zip::write::SimpleFileOptions::default()
-                .compression_method(::zip::CompressionMethod::Stored);
-            for (name, data) in &files {
-                writer.start_file(name.as_str(), opts).unwrap();
-                writer.write_all(data).unwrap();
-            }
-            writer.finish().unwrap();
-        }
+        crate::test_helpers::create_test_zip_from_files(&zip_path, &files);
         let expected: Vec<Vec<u8>> = orientations
             .iter()
             .map(|&o| expected_oriented(&src, o).into_raw())
@@ -2792,12 +2782,11 @@ mod tests {
         let dir = setup_test_dir("reset_entrances", 2);
         let image = dir.join("image_000.png");
         let archive = dir.join("images.zip");
-        let mut writer = ::zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-        writer
-            .start_file("inside.png", ::zip::write::SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(&create_1x1_white_png()).unwrap();
-        writer.finish().unwrap();
+        std::fs::write(
+            &archive,
+            crate::test_helpers::single_entry_zip("inside.png", &create_1x1_white_png()),
+        )
+        .unwrap();
         for entrance in 0..7 {
             let (mut doc, _rx) = test_document();
             doc.open_single(&image).unwrap();
@@ -2918,15 +2907,11 @@ mod tests {
         let dir = setup_test_dir("zip_header_timestamp", 0);
         let path = dir.join("timestamp.zip");
         let time = ::zip::DateTime::from_date_and_time(2020, 9, 13, 12, 26, 40).unwrap();
-        let mut writer = ::zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
-        writer
-            .start_file(
-                "inside.png",
-                ::zip::write::SimpleFileOptions::default().last_modified_time(time),
-            )
-            .unwrap();
-        writer.write_all(&create_1x1_white_png()).unwrap();
-        writer.finish().unwrap();
+        crate::test_helpers::write_test_zip(
+            std::fs::File::create(&path).unwrap(),
+            &[("inside.png", &create_1x1_white_png())],
+            ::zip::write::SimpleFileOptions::default().last_modified_time(time),
+        );
         let expected =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
         let registry = Arc::new(ExtensionRegistry::new());

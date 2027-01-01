@@ -452,13 +452,7 @@ mod tests {
         let reg = Arc::new(ExtensionRegistry::new());
         let mgr = ArchiveManager::new(reg);
 
-        let buf = {
-            let mut v = Vec::new();
-            let cursor = std::io::Cursor::new(&mut v);
-            let writer = ::zip::ZipWriter::new(cursor);
-            writer.finish().unwrap();
-            v
-        };
+        let buf = crate::test_helpers::create_test_zip_buffer(&[]);
         let contents = mgr
             .list_images_from_buffer(&buf, Path::new("empty.zip"))
             .unwrap();

@@ -592,7 +592,6 @@ mod tests {
     use super::*;
     use crate::file_list::Navigation;
     use crate::test_helpers::{assert_same_image, decode_file};
-    use std::io::Write;
 
     #[test]
     fn file_operation_directory_shares_successful_destinations_until_reset() {
@@ -768,12 +767,11 @@ mod tests {
         let image = dir.join("image.png");
         std::fs::write(&image, &png).unwrap();
         let archive = dir.join("archive.zip");
-        let mut writer = ::zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-        writer
-            .start_file("inside.png", ::zip::write::SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(&png).unwrap();
-        writer.finish().unwrap();
+        std::fs::write(
+            &archive,
+            crate::test_helpers::single_entry_zip("inside.png", &png),
+        )
+        .unwrap();
         let pdf = dir.join("document.pdf");
         std::fs::write(&pdf, pdf_bytes).unwrap();
         let extracted = dir.join("original.7z");

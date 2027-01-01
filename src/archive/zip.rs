@@ -172,7 +172,6 @@ fn decode_cp932(bytes: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::test_helpers::{build_cp932_zip, create_test_zip_buffer};
-    use std::io::Write;
 
     #[test]
     fn list_images_returns_image_entries_only() {
@@ -248,16 +247,13 @@ mod tests {
 
     #[test]
     fn read_entry_from_buffer_at_compressed() {
-        let mut buf = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = zip::ZipWriter::new(cursor);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            writer.start_file("img.jpg", options).unwrap();
-            writer.write_all(b"deflated-data-content").unwrap();
-            writer.finish().unwrap();
-        }
+        let buf = crate::test_helpers::write_test_zip(
+            std::io::Cursor::new(Vec::new()),
+            &[("img.jpg", b"deflated-data-content")],
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated),
+        )
+        .into_inner();
         let data = ZipHandler::read_entry_from_buffer_at(&buf, 0).unwrap();
         assert_eq!(data, b"deflated-data-content");
     }

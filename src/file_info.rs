@@ -628,15 +628,11 @@ mod tests {
         .unwrap();
         std::fs::write(&temp_path, &extracted).unwrap();
         let archive = dir.join("archive.zip");
-        let mut writer = ::zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-        writer
-            .start_file(
-                "folder/original.png",
-                ::zip::write::SimpleFileOptions::default(),
-            )
-            .unwrap();
-        writer.write_all(&archived).unwrap();
-        writer.finish().unwrap();
+        std::fs::write(
+            &archive,
+            crate::test_helpers::single_entry_zip("folder/original.png", &archived),
+        )
+        .unwrap();
         let pdf_path = dir.join("document.pdf");
         std::fs::write(&pdf_path, crate::test_helpers::minimal_pdf()).unwrap();
         let manager = crate::test_helpers::test_archive_manager(&std::sync::Arc::new(

@@ -511,13 +511,6 @@ pub fn create_test_7z(path: &Path, entries: &[(&str, &[u8])]) {
 /// RARを作れるクレートがないため、無圧縮のRAR 4形式（<https://www.rarlab.com/technote.htm>の旧版）を組み立てる (pyfltr: allow-comment)
 #[cfg(not(gv_no_rar))]
 pub fn create_test_rar(path: &Path, entries: &[(&str, &[u8])]) {
-    fn crc32(data: &[u8]) -> u32 {
-        !data.iter().fold(u32::MAX, |crc, &byte| {
-            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
-                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
-            })
-        })
-    }
     fn block(body: &[u8]) -> Vec<u8> {
         let crc = crc32(body) as u16;
         [&crc.to_le_bytes(), body].concat()
@@ -549,32 +542,49 @@ pub fn png_bytes(rgba: [u8; 4]) -> Vec<u8> {
 }
 
 pub fn create_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
-    let file = std::fs::File::create(path).unwrap();
-    let mut writer = zip::ZipWriter::new(file);
-    let options =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    write_test_zip(
+        std::fs::File::create(path).unwrap(),
+        entries,
+        stored_options(),
+    );
+}
 
+pub fn create_test_zip_from_files(path: &Path, files: &[(String, Vec<u8>)]) {
+    let entries: Vec<_> = files
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    create_test_zip(path, &entries);
+}
+
+pub fn create_test_zip_buffer(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    write_test_zip(std::io::Cursor::new(Vec::new()), entries, stored_options()).into_inner()
+}
+
+fn stored_options() -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)
+}
+
+pub fn single_entry_zip(name: &str, data: &[u8]) -> Vec<u8> {
+    write_test_zip(
+        std::io::Cursor::new(Vec::new()),
+        &[(name, data)],
+        zip::write::SimpleFileOptions::default(),
+    )
+    .into_inner()
+}
+
+pub fn write_test_zip<W: std::io::Write + std::io::Seek>(
+    output: W,
+    entries: &[(&str, &[u8])],
+    options: zip::write::SimpleFileOptions,
+) -> W {
+    let mut writer = zip::ZipWriter::new(output);
     for (name, data) in entries {
         writer.start_file(*name, options).unwrap();
         writer.write_all(data).unwrap();
     }
-    writer.finish().unwrap();
-}
-
-pub fn create_test_zip_buffer(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut buf = Vec::new();
-    {
-        let cursor = std::io::Cursor::new(&mut buf);
-        let mut writer = zip::ZipWriter::new(cursor);
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        for (name, data) in entries {
-            writer.start_file(*name, options).unwrap();
-            writer.write_all(data).unwrap();
-        }
-        writer.finish().unwrap();
-    }
-    buf
+    writer.finish().unwrap()
 }
 
 /// ファイル名フィールドにCP932バイト列を直接書き込んだ最小ZIPバイナリを組み立てる
