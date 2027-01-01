@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use anyhow::{Context as _, Result};
 use fast_image_resize as fr;
 use rayon::prelude::*;
@@ -1000,14 +1002,21 @@ fn fir_resize_multistage(
 ) -> Result<Vec<u8>> {
     let mitchell = fr::ResizeAlg::Convolution(fr::FilterType::Mitchell);
 
-    let mut current_data = src.to_vec();
+    let mut current_data = Cow::Borrowed(src);
     let mut cur_w = src_w;
     let mut cur_h = src_h;
 
     while cur_w > dst_w * 2 && cur_h > dst_h * 2 {
         let next_w = (cur_w / 2).max(dst_w);
         let next_h = (cur_h / 2).max(dst_h);
-        current_data = fir_resize(&current_data, cur_w, cur_h, next_w, next_h, mitchell)?;
+        current_data = Cow::Owned(fir_resize(
+            &current_data,
+            cur_w,
+            cur_h,
+            next_w,
+            next_h,
+            mitchell,
+        )?);
         cur_w = next_w;
         cur_h = next_h;
     }
@@ -1406,6 +1415,23 @@ mod tests {
                     "ハロー検出: pixel={pixel:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fir_resize_multistage_matches_explicit_stages() {
+        let src: Vec<u8> = (0..17 * 9).flat_map(|i| [i, 255 - i, i % 7, 200]).collect();
+        let mitchell = fr::ResizeAlg::Convolution(fr::FilterType::Mitchell);
+        let lanczos = fr::ResizeAlg::Convolution(fr::FilterType::Lanczos3);
+        let half = fir_resize(&src, 17, 9, 8, 4, mitchell).unwrap();
+        let quarter = fir_resize(&half, 8, 4, 4, 2, mitchell).unwrap();
+        for (width, height, expected) in [
+            (8, 5, fir_resize(&src, 17, 9, 8, 5, lanczos)),
+            (4, 2, fir_resize(&half, 8, 4, 4, 2, lanczos)),
+            (2, 1, fir_resize(&quarter, 4, 2, 2, 1, lanczos)),
+        ] {
+            let result = fir_resize_multistage(&src, 17, 9, width, height).unwrap();
+            assert_eq!(result, expected.unwrap(), "{width}x{height}");
         }
     }
 

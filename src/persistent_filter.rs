@@ -70,17 +70,13 @@ impl PersistentFilter {
     }
 
     pub fn apply(&self, image: &DecodedImage) -> Option<DecodedImage> {
-        if !self.enabled || self.operations.is_empty() {
+        if !self.enabled {
             return None;
         }
 
-        let mut result = DecodedImage {
-            data: image.data.clone(),
-            width: image.width,
-            height: image.height,
-        };
-
-        for op in &self.operations {
+        let mut operations = self.operations.iter();
+        let mut result = apply_operation(image, operations.next()?, None);
+        for op in operations {
             result = apply_operation(&result, op, None);
         }
 
