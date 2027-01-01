@@ -475,6 +475,18 @@ mod tests {
         make_pending_container_info, test_registry,
     };
 
+    fn file_list_from_names(names: &[&str]) -> FileList {
+        let mut list = FileList::new(test_registry());
+        for &name in names {
+            list.push(make_file_info_with_source(
+                FileSource::File(name.into()),
+                0,
+                std::time::SystemTime::UNIX_EPOCH,
+            ));
+        }
+        list
+    }
+
     fn names(list: &FileList) -> Vec<&str> {
         list.files()
             .iter()
@@ -534,11 +546,7 @@ mod tests {
 
     #[test]
     fn navigate_relative_wraps_around() {
-        let dir = crate::test_helpers::TempDir::new("fl_nav");
-        create_test_files(&dir, &["a.png", "b.png", "c.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["a.png", "b.png", "c.png"]);
         fl.navigate(Navigation::To(0));
 
         assert!(fl.navigate(Navigation::Relative(-1)));
@@ -589,11 +597,7 @@ mod tests {
 
     #[test]
     fn mark_and_unmark() {
-        let dir = crate::test_helpers::TempDir::new("fl_mark");
-        create_test_files(&dir, &["a.png", "b.png", "c.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["a.png", "b.png", "c.png"]);
         fl.navigate(Navigation::To(0));
 
         fl.mark_at(1);
@@ -607,11 +611,7 @@ mod tests {
 
     #[test]
     fn invert_all_marks() {
-        let dir = crate::test_helpers::TempDir::new("fl_invert");
-        create_test_files(&dir, &["a.png", "b.png", "c.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["a.png", "b.png", "c.png"]);
         fl.mark_at(0);
 
         fl.invert_all_marks();
@@ -623,11 +623,7 @@ mod tests {
 
     #[test]
     fn invert_marks_to_here() {
-        let dir = crate::test_helpers::TempDir::new("fl_invert_here");
-        create_test_files(&dir, &["a.png", "b.png", "c.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["a.png", "b.png", "c.png"]);
         fl.navigate(Navigation::To(1));
 
         fl.invert_marks_to_here();
@@ -638,11 +634,7 @@ mod tests {
 
     #[test]
     fn remove_at_adjusts_current_index() {
-        let dir = crate::test_helpers::TempDir::new("fl_removeat");
-        create_test_files(&dir, &["a.png", "b.png", "c.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["a.png", "b.png", "c.png"]);
         fl.navigate(Navigation::To(2));
 
         assert_eq!(fl.remove_at(0).unwrap().file_name, "a.png");
@@ -655,11 +647,7 @@ mod tests {
 
     #[test]
     fn remove_marked() {
-        let dir = crate::test_helpers::TempDir::new("fl_removemarked");
-        create_test_files(&dir, &["a.png", "b.png", "c.png", "d.png", "e.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["a.png", "b.png", "c.png", "d.png", "e.png"]);
         fl.navigate(Navigation::To(3));
         fl.remove_marked();
         assert_eq!(names(&fl), ["a.png", "b.png", "c.png", "d.png", "e.png"]);
@@ -684,11 +672,7 @@ mod tests {
 
     #[test]
     fn navigate_marks() {
-        let dir = crate::test_helpers::TempDir::new("fl_navmark");
-        create_test_files(&dir, &["a.png", "b.png", "c.png", "d.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["a.png", "b.png", "c.png", "d.png"]);
         fl.navigate(Navigation::To(0));
         fl.mark_at(1);
         fl.mark_at(3);
@@ -728,11 +712,7 @@ mod tests {
 
     #[test]
     fn navigate_marks_none_marked() {
-        let dir = crate::test_helpers::TempDir::new("fl_navmark_none");
-        create_test_files(&dir, &["a.png", "b.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["a.png", "b.png"]);
         fl.navigate(Navigation::To(0));
 
         assert!(!fl.navigate(Navigation::NextMark));
@@ -897,11 +877,7 @@ mod tests {
 
     #[test]
     fn sorted_navigate_single_element() {
-        let dir = crate::test_helpers::TempDir::new("fl_sortnav_single");
-        create_test_files(&dir, &["only.png"]);
-
-        let mut fl = FileList::new(test_registry());
-        fl.populate_from_folder(&dir).unwrap();
+        let mut fl = file_list_from_names(&["only.png"]);
         fl.navigate(Navigation::To(0));
 
         assert!(!fl.navigate(Navigation::SortedForward));
