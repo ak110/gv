@@ -1151,10 +1151,44 @@ mod tests {
             let image = crate::test_helpers::solid_image(100, 100, [color, color, color, 255]);
             renderer.image_changed();
             renderer.draw(Some(&image), Some(&selection)).unwrap();
-            for x in [43, 50, 56] {
-                assert_eq!(renderer.drawn_pixel(x, 43), [color; 3]);
+            for y in 43..57 {
+                for x in 43..57 {
+                    assert_eq!(renderer.drawn_pixel(x, y), [color; 3], "x={x} y={y}");
+                }
             }
-            assert!((35..43).any(|y| renderer.drawn_pixel(46, y)[0].abs_diff(color) >= 100));
+            let scale = renderer.layout.ui_scale;
+            let border = (2.0 * scale).ceil() as u32;
+            let reach = (6.0 * scale).ceil() as u32;
+            let check =
+                |renderer: &D2DRenderer, x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+                    let visible = x.clone().any(|i| {
+                        y.clone()
+                            .any(|j| renderer.drawn_pixel(i, j)[0].abs_diff(color) >= 100)
+                    });
+                    assert!(visible, "x={x:?} y={y:?} color={color} scale={scale}");
+                };
+            for handle in [43 - reach..43 - border, 57 + border..57 + reach] {
+                check(&renderer, 49..51, handle.clone());
+                check(&renderer, handle, 49..51);
+            }
+
+            // 高倍率では中央のつまみが辺の両端まで覆うため、輪郭は倍率に合わせた枠でも調べる。 (pyfltr: allow-comment)
+            let mut sizes = vec![7, (7.0 * scale).round() as u32];
+            sizes.dedup();
+            for half in sizes {
+                let (lo, hi) = (50 - half, 50 + half);
+                if half != 7 {
+                    let scaled =
+                        PixelRect::from_two_points(lo as i32, lo as i32, hi as i32, hi as i32);
+                    renderer.draw(Some(&image), Some(&scaled)).unwrap();
+                }
+                for end in [lo..lo + border, hi - border..hi] {
+                    for edge in [lo - border..lo, hi..hi + border] {
+                        check(&renderer, end.clone(), edge.clone());
+                        check(&renderer, edge, end.clone());
+                    }
+                }
+            }
         }
     }
 
