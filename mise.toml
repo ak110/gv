@@ -136,7 +136,7 @@ run = [
   "cargo update",
   "pnpm self-update",
   "pnpm update --latest",
-  "pinact run --update --min-age 1",
+  "uv run --no-project scripts/run_pinact.py",
   "mise lock --bump",
 ]
 
